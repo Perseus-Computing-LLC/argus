@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.10] - 2026-11-30
+
+### Changed (two behaviour changes; details in `changes/area_input_validation.md`)
+
+- `AppendOnlyLedger.load_key()` returns the key file's bytes exactly as stored. It used to strip
+  leading and trailing whitespace, which corrupted raw random keys. A key file written with a
+  trailing newline has to be rewritten without it, or records signed with the stripped key no
+  longer verify under the key `load_key` returns.
+- `RAGTriadBinding.evaluation_seal` covers `triad_harmonic_mean` and seals every score at full
+  precision. The seal is domain-tagged, so seals made by earlier versions do not match.
+
+### Fixed (reviews of 2026-11-17 and 2026-11-27, `review_notes/R1.md`)
+
+Ledger records written by earlier versions verify as before.
+
+- Crash consistency: every `append()` flushes the directories that name the ledger file, from its
+  directory up to the root of its filesystem, before it writes a record. The flush used to run only
+  in the call that created the file, so a writer stopped between the create and the flush left a
+  file whose name was never flushed while later appends still returned success. A flush that is
+  attempted and fails now fails the append with the file unchanged.
+- Ledger paths: `str`, `bytes` and `os.PathLike` paths are accepted; a symlink at the ledger path
+  is not followed; `append()` writes only to a regular file; directories that `append()` creates
+  are 0700; a file whose last bytes are not a record or the start of one is refused instead of
+  cut; the torn-tail sidecar name is shortened when it would pass 255 bytes; `verify_chain()`
+  answers `valid=False` and `head()` / `iter_events()` raise for a path that is not a regular file.
+- Identifiers and keys: `event_type` and `actor` must match their grammar exactly (a trailing
+  newline no longer passes); a caller-supplied `event_id` must be 1-256 bytes of printable ASCII;
+  a payload with integer keys is stored with those keys as strings and verifies; signing and
+  verify keys must be bytes-like, and the signature checks return `False` for a key that is not.
+- ProofWeave and Praxa: `evaluate_proposal()` rejects an intent with no named action; bindings
+  refuse object keys that would hash differently once stored as JSON; `step_index` and
+  `timestamp_epoch_ms` must be ints of 0 or more; `create_blinded_commitment()` needs a dict
+  payload and a bytes salt of at least 16 bytes.
+
 ## [0.1.0-alpha.9] - 2026-11-11
 
 ### Fixed (review of 2026-11-10, `review_notes/R3.md`)
