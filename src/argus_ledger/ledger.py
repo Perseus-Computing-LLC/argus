@@ -166,19 +166,59 @@ def _monotonic_utc_iso(last_instant: Optional[int]) -> str:
     if last_instant is not None:
         now_ns = (calendar.timegm(now.timetuple()) * 1_000_000 + now.microsecond) * 1000
         floor_ns = last_instant + 1
+        if floor_ns > _U64_MAX:
+            raise LedgerCorruptionError(
+                "Timestamp overflow: cannot advance past u64::MAX nanoseconds"
+            )
         if now_ns < floor_ns:
             # Round up to the next whole microsecond so the emitted (microsecond) text is still
-            # strictly after a nanosecond-resolution Rust record.
+            # strictly after a nanosecond-resolution Rust record, using exact integer arithmetic.
             floor_us = -(-floor_ns // 1000)
-            now = datetime.datetime.fromtimestamp(floor_us / 1_000_000, datetime.timezone.utc)
-            now = now.replace(microsecond=floor_us % 1_000_000)
+            if floor_us * 1000 > _U64_MAX:
+                raise LedgerCorruptionError(
+                    "Timestamp overflow: cannot advance past u64::MAX nanoseconds"
+                )
+            secs, us = divmod(floor_us, 1_000_000)
+            now = datetime.datetime.fromtimestamp(secs, datetime.timezone.utc).replace(
+                microsecond=us
+            )
     return now.isoformat()
 
 
+def _count_records_fd(fd: int) -> int:
+    """Number of non-blank lines in the file open at ``fd`` (via ``pread``), for error messages only."""
+    size = os.fstat(fd).st_size
+    count = 0
+    pos = 0
+    carry = b""
+    while pos < size:
+        chunk = os.pread(fd, min(_TAIL_BLOCK, size - pos), pos)
+        if not chunk:
+            break
+        pos += len(chunk)
+        parts = (carry + chunk).split(b"\n")
+        carry = parts.pop()
+        for line in parts:
+            if line.strip(_RECORD_PADDING):
+                count += 1
+    if carry.strip(_RECORD_PADDING):
+        count += 1
+    return count
+
+
 def _count_records(path: str) -> int:
-    """Number of non-blank lines, for error messages only."""
-    with open(path, "rb") as fh:
-        return sum(1 for line in fh if line.strip(_RECORD_PADDING))
+    """Number of non-blank lines, for error messages only (no symlink following)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise LedgerCorruptionError(f"Ledger path {path} is a symbolic link") from exc
+        raise
+    try:
+        _require_regular_file(fd, path)
+        return _count_records_fd(fd)
+    finally:
+        os.close(fd)
 
 
 # Group and other permission bits: a ledger file holds audit payloads and is kept owner-only.
@@ -302,27 +342,41 @@ class _PrefixReader(io.RawIOBase):
 def _snapshot_lines(path: str) -> Iterator[bytes]:
     """Yield the lines of the file at ``path`` as it stood at one instant, holding no lock between yields.
 
-    The shared lock is held only while the file size is read. Writers hold LOCK_EX for a whole append,
-    so that size ends where the last complete append ended, and appends only add bytes after it. The
-    prefix is then read without a lock: a caller that appends while iterating, or never finishes, cannot
-    block (or self-deadlock) a writer. Lines are the stored bytes, split at LF only: text mode would also
-    end a record at a bare CR, and would raise on a byte that is not UTF-8 instead of leaving it to the
+    The shared lock is held while the file size is read. If the file ends with an unterminated tail
+    (last byte != LF), that tail is also read under LOCK_SH so a concurrent writer that truncates
+    and overwrites the torn tail after LOCK_SH is dropped cannot corrupt this reader. Everything
+    before the last LF is strictly immutable under append-only writers and is streamed via
+    ``_PrefixReader`` without holding a lock, so a caller that appends while iterating or never
+    finishes cannot block or self-deadlock a writer. Lines are split at LF only: text mode would
+    also end a record at a bare CR, and would raise on invalid UTF-8 instead of leaving it to the
     record parser."""
     try:
+        # O_NOFOLLOW: never follow a symlink planted at the ledger path.
         # O_NONBLOCK: opening a FIFO planted at the path must not hang the reader; it is refused below.
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
         return
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise LedgerCorruptionError(f"Ledger path {path} is a symbolic link") from exc
+        raise
     reader: Optional[io.BufferedReader] = None
     try:
         _require_regular_file(fd, path)
         fcntl.flock(fd, fcntl.LOCK_SH)
         try:
             size = os.fstat(fd).st_size
+            prefix_size = size
+            tail_bytes = b""
+            if size > 0 and os.pread(fd, 1, size - 1) != b"\n":
+                prefix_size, tail_bytes = _unterminated_tail(fd, size)
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
-        reader = io.BufferedReader(_PrefixReader(fd, size), buffer_size=_TAIL_BLOCK)
-        yield from reader
+        if prefix_size > 0:
+            reader = io.BufferedReader(_PrefixReader(fd, prefix_size), buffer_size=_TAIL_BLOCK)
+            yield from reader
+        if tail_bytes:
+            yield tail_bytes
     finally:
         if reader is not None:
             reader.close()  # closes the wrappers only; the descriptor is closed below
@@ -537,8 +591,14 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
 
         The bytes are returned exactly as stored: keys are raw bytes, and a random seed can begin or
         end with a whitespace byte. The mode is checked on the opened descriptor, so it is the mode
-        of the file read, and a FIFO or device at the path is refused instead of read (or waited on)."""
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        of the file read, and a symlink, FIFO or device at the path is refused instead of read
+        (or waited on)."""
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise PermissionError(f"Key file {path} is a symbolic link") from exc
+            raise
         with os.fdopen(fd, "rb") as fh:
             st = os.fstat(fh.fileno())
             if not stat.S_ISREG(st.st_mode):
@@ -665,13 +725,17 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
                 except Exception as exc:
                     raise LedgerCorruptionError(
                         "Cannot append to ledger with corrupted tail record at line "
-                        f"{_count_records(self.ledger_path)}: {exc}"
+                        f"{_count_records_fd(fd)}: {exc}"
                     ) from exc
                 last_instant = timestamp_nanos(last.timestamp)
                 if last_instant is None:
                     raise LedgerCorruptionError(
                         "Cannot append to ledger with corrupted tail record at line "
-                        f"{_count_records(self.ledger_path)}: malformed timestamp {last.timestamp!r}"
+                        f"{_count_records_fd(fd)}: malformed timestamp {last.timestamp!r}"
+                    )
+                if last.sequence >= _U64_MAX:
+                    raise LedgerCorruptionError(
+                        "Sequence overflow: cannot advance past u64::MAX"
                     )
                 sequence = last.sequence + 1
                 prev_hash = last.event_hash
@@ -779,9 +843,13 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
 
     def head(self) -> Optional[AuditEvent]:
         try:
-            fd = os.open(self.ledger_path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            fd = os.open(self.ledger_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         except FileNotFoundError:
             return None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise LedgerCorruptionError(f"Ledger path {self.ledger_path} is a symbolic link") from exc
+            raise
         try:
             _require_regular_file(fd, self.ledger_path)
             fcntl.flock(fd, fcntl.LOCK_SH)
@@ -793,7 +861,7 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
                     return _parse_record(record)
                 except Exception as exc:
                     raise LedgerCorruptionError(
-                        f"Malformed tail event record at line {_count_records(self.ledger_path)}: {exc}"
+                        f"Malformed tail event record at line {_count_records_fd(fd)}: {exc}"
                     ) from exc
             finally:
                 fcntl.flock(fd, fcntl.LOCK_UN)
@@ -978,10 +1046,10 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
 
         # A file that is not there is not an intact empty ledger: it may have been deleted, or its
         # volume may not be mounted. Nothing is created here; the first append() creates the file.
-        # Nor is a directory, a FIFO or a device at the path: none of them holds a ledger.
+        # Nor is a symlink, directory, FIFO or device at the path: none of them holds a ledger.
         path_error = None
         try:
-            path_mode: Optional[int] = os.stat(self.ledger_path).st_mode
+            path_mode: Optional[int] = os.lstat(self.ledger_path).st_mode
         except (FileNotFoundError, NotADirectoryError):
             path_mode = None
         except OSError as exc:
@@ -991,6 +1059,8 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
                 detail = f"Ledger file {self.ledger_path} cannot be examined: {path_error}"
             elif path_mode is None:
                 detail = f"Ledger file {self.ledger_path} does not exist"
+            elif stat.S_ISLNK(path_mode):
+                detail = f"Ledger path {self.ledger_path} is a symbolic link"
             else:
                 detail = f"Ledger path {self.ledger_path} is not a regular file"
             return ChainVerificationReport(
@@ -1008,7 +1078,19 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         # because the Rust crate has no HMAC scheme; ARGUS_LEDGER_PURE_PYTHON=1 opts out.
         hmac_signed = self._key is not None and not self._use_ed25519
         if _native.enabled() and not hmac_signed:
-            return self._verify_chain_native(anchor, legacy_timestamps_before, now_ts)
+            try:
+                return self._verify_chain_native(anchor, legacy_timestamps_before, now_ts)
+            except LedgerCorruptionError as exc:
+                return ChainVerificationReport(
+                    valid=False,
+                    total_events=0,
+                    root_hash="",
+                    head_hash="",
+                    error_detail=str(exc),
+                    checked_at=now_ts,
+                    anchored=anchored,
+                    verifier="native",
+                )
 
         # Running state: a 50k-record ledger must not cost 50k resident models (F3).
         position = 0

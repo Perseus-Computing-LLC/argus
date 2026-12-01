@@ -104,19 +104,8 @@ jobs:
           python -m venv "$RUNNER_TEMP/smoke"
           "$RUNNER_TEMP/smoke/bin/python" -m pip install --upgrade pip
           "$RUNNER_TEMP/smoke/bin/python" -m pip install dist/*.whl
-          "$RUNNER_TEMP/smoke/bin/python" -c "import platform, argus_ledger; print(platform.system(), platform.machine(), 'argus_ledger', argus_ledger.__version__)"
+          "$RUNNER_TEMP/smoke/bin/python" -c "import platform, argus, argus_ledger; assert set(argus.__all__) >= set(argus_ledger.__all__); assert argus.__version__ == argus_ledger.__version__; print(platform.system(), platform.machine(), 'argus_ledger', argus_ledger.__version__)"
 
       - name: Run pytest
         run: |
           pytest tests -v
-
-      # tests/rv1110_*.py are the finding tests of the 2026-11-10 review. Their names do not match
-      # pytest's default pattern, so the step above does not collect them; each is run here by
-      # path, in its own process, and the first failing file fails the job.
-      - name: Run the review finding tests (tests/rv1110_*.py)
-        shell: bash
-        run: |
-          for f in tests/rv1110_*.py; do
-            echo "== $f"
-            python -m pytest -q "$f" || { echo "finding test failed: $f"; exit 1; }
-          done

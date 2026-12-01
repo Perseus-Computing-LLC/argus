@@ -46,19 +46,25 @@ jobs:
           tag = os.environ["GITHUB_REF_NAME"] if ref.startswith("refs/tags/") else None
           cargo = tomllib.loads(pathlib.Path("Cargo.toml").read_text())["package"]["version"]
           python = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
+          native_cargo = tomllib.loads(pathlib.Path("bindings/python/Cargo.toml").read_text())["package"]["version"]
+          native_python = tomllib.loads(pathlib.Path("bindings/python/pyproject.toml").read_text())["project"]["version"]
           pep440 = re.sub(r"-(alpha|beta|rc)\.", lambda m: {"alpha": "a", "beta": "b", "rc": "rc"}[m.group(1)], cargo)
           problems = []
           if tag is not None and tag != f"v{cargo}":
               problems.append(f"tag {tag} != Cargo.toml v{cargo}")
           if python != pep440:
               problems.append(f"pyproject.toml {python} != {pep440}")
+          if native_cargo != cargo:
+              problems.append(f"bindings/python/Cargo.toml {native_cargo} != {cargo}")
+          if native_python != pep440:
+              problems.append(f"bindings/python/pyproject.toml {native_python} != {pep440}")
           for init in pathlib.Path("src").glob("*/__init__.py"):
               found = re.search(r'^__version__ = "([^"]+)"', init.read_text(), re.M)
               if found and found.group(1) != python:
                   problems.append(f"{init} __version__ {found.group(1)} != {python}")
           if problems:
               raise SystemExit("; ".join(problems))
-          print(f"{tag or ref}: crate {cargo}, Python {python}, commit {os.environ['GITHUB_SHA']}")
+          print(f"{tag or ref}: crate {cargo}, Python {python}, native {native_cargo}/{native_python}, commit {os.environ['GITHUB_SHA']}")
 
       - name: Run Rust tests
         run: cargo test --release

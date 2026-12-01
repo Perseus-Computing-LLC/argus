@@ -1,11 +1,10 @@
 """ProofWeave: Contemporaneous Policy-Action-Evidence Binding.
 
 **Experimental.** This module is not part of the ledger's stable surface and may change or be
-removed before 1.0. Known gap: ``RAGTriadBinding`` carries its scores as floats, and
-``AppendOnlyLedger.append`` refuses float payloads since 0.1.0-alpha.7, so
-``RAGTriadBinding.to_payload_dict()`` cannot be appended as is. Convert scores to integers
-(for example basis points, ``int(round(score * 10000))``) before logging. ``PolicyActionBinding``
-produces digest strings only and appends without issue.
+removed before 1.0. ``RAGTriadBinding.to_payload_dict()`` serializes scores as integer basis
+points (``round(score * 10_000)``) so payloads can be logged directly via
+``AppendOnlyLedger.append()`` without floats. ``PolicyActionBinding`` produces digest strings
+only and appends without issue.
 
 Implements record-time cryptographic binding of agent intent, control verdicts, policy snapshots,
 and evidence receipts into Argus audit events, preventing post-hoc reconstruction ambiguity.
@@ -241,7 +240,7 @@ class AgentTraceBinding(BaseModel):
 class RAGTriadBinding(BaseModel):
     """Contemporaneous cryptographic binding of RAG retrieval, generation, and Triad evaluation scores."""
     query_digest: str = Field(description="SHA-256 digest of original user query.")
-    context_root_digest: str = Field(description="SHA-256 Merkle root of retrieved context passages.")
+    context_root_digest: str = Field(description="SHA-256 digest of sorted retrieved context passage digests.")
     answer_digest: str = Field(description="SHA-256 digest of generated answer.")
     context_relevance: float = Field(ge=0.0, le=1.0)
     groundedness: float = Field(ge=0.0, le=1.0)
@@ -283,7 +282,7 @@ class RAGTriadBinding(BaseModel):
         q_hash = _text_digest(query, "query")
         a_hash = _text_digest(answer, "answer")
 
-        # Compute Merkle root of context chunks
+        # Compute digest over sorted context passage hashes
         chunk_hashes = [_text_digest(p, "context passage") for p in context_passages]
         combined_chunks = ":".join(sorted(chunk_hashes))
         ctx_root = hashlib.sha256(combined_chunks.encode("utf-8")).hexdigest()
@@ -306,16 +305,46 @@ class RAGTriadBinding(BaseModel):
             evaluation_seal=seal,
         )
 
+    def verify(
+        self,
+        query: str,
+        context_passages: list[str],
+        answer: str,
+    ) -> bool:
+        """Verify that this binding cryptographically matches the query, context passages, answer,
+        and stored evaluation scores and seal."""
+        try:
+            expected = self.create(
+                query=query,
+                context_passages=context_passages,
+                answer=answer,
+                context_relevance=self.context_relevance,
+                groundedness=self.groundedness,
+                answer_relevance=self.answer_relevance,
+                triad_harmonic_mean=self.triad_harmonic_mean,
+                passes_threshold=self.passes_threshold,
+            )
+        except (TypeError, ValueError):
+            return False
+        return (
+            self.query_digest == expected.query_digest
+            and self.context_root_digest == expected.context_root_digest
+            and self.answer_digest == expected.answer_digest
+            and self.evaluation_seal == expected.evaluation_seal
+        )
+
     def to_payload_dict(self) -> Dict[str, Any]:
+        """Serialize for ``AppendOnlyLedger.append()`` using integer basis points (0..10000)
+        so payloads contain no floating-point numbers."""
         return {
             "rag_triad_binding": {
                 "query_digest": self.query_digest,
                 "context_root_digest": self.context_root_digest,
                 "answer_digest": self.answer_digest,
-                "context_relevance": self.context_relevance,
-                "groundedness": self.groundedness,
-                "answer_relevance": self.answer_relevance,
-                "triad_harmonic_mean": self.triad_harmonic_mean,
+                "context_relevance_bps": round(self.context_relevance * 10_000),
+                "groundedness_bps": round(self.groundedness * 10_000),
+                "answer_relevance_bps": round(self.answer_relevance * 10_000),
+                "triad_harmonic_mean_bps": round(self.triad_harmonic_mean * 10_000),
                 "passes_threshold": self.passes_threshold,
                 "evaluation_seal": self.evaluation_seal,
             }

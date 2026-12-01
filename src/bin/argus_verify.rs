@@ -8,10 +8,15 @@
 //! older regressions as historic, anchors). It fails closed: a non-blank line that
 //! is not a complete record is an integrity failure at that file position.
 
-use std::fs::File;
-use std::io::BufReader;
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
 
 use argus_ledger::{
     ChainAnchor, ChainVerificationReport, LedgerError, RecordLines, VerificationPolicy,
@@ -25,11 +30,12 @@ USAGE:
     argus-verify [OPTIONS] [LEDGER_FILE]
 
 ARGS:
-    <LEDGER_FILE>    Path to Argus audit.jsonl (default: ARGUS_AUDIT_PATH or /opt/data/runtime/argus/audit.jsonl)
+    <LEDGER_FILE>    Path to Argus audit.jsonl (or set ARGUS_LEDGER_PATH / ARGUS_AUDIT_PATH)
 
 OPTIONS:
-    --anchor <SEQ>:<HASH>   Verify the chain witnesses a known sequence and event hash
-    --anchor-file <PATH>    Verify the chain witnesses checkpoints from an external anchor file
+    --verifying-key <PATH>  Require valid Ed25519 signatures from the 32-byte raw or 64-char hex key at PATH
+    --anchor <SEQ>:<HASH>   Verify the chain witnesses a known sequence and event hash (repeatable)
+    --anchor-file <PATH>    Verify the chain witnesses checkpoints from an external anchor file (non-empty)
     --legacy-timestamps-before <SEQ>
                             Accept-as-historic: below sequence SEQ (>= 1), a timestamp that is
                             not strictly after its predecessor's is counted and warned about
@@ -43,11 +49,168 @@ OPTIONS:
 
 EXIT CODES:
     0    Chain is cryptographically valid and all invariants hold
-    1    Integrity violation (malformed record, broken hash, link, sequence, timestamp or anchor)
+    1    Integrity violation (malformed record, broken hash, link, sequence, timestamp, signature or anchor)
     2    Usage error or file not found
 "#,
         env!("CARGO_PKG_VERSION")
     );
+}
+
+#[cfg(unix)]
+fn open_regular_readonly(path: &Path) -> Result<File, (bool, String)> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                (true, format!("file not found: {}", path.display()))
+            } else if e.raw_os_error() == Some(libc::ELOOP) {
+                (
+                    false,
+                    format!("path is a symbolic link: {}", path.display()),
+                )
+            } else {
+                (false, format!("failed to open {}: {e}", path.display()))
+            }
+        })?;
+    let meta = file
+        .metadata()
+        .map_err(|e| (false, format!("failed to stat {}: {e}", path.display())))?;
+    if !meta.file_type().is_file() {
+        return Err((
+            false,
+            format!("path is not a regular file: {}", path.display()),
+        ));
+    }
+    let fd = file.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err((
+            false,
+            format!("fcntl(F_GETFL) failed: {}", std::io::Error::last_os_error()),
+        ));
+    }
+    if flags & libc::O_NONBLOCK != 0 {
+        let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) };
+        if rc < 0 {
+            return Err((
+                false,
+                format!("fcntl(F_SETFL) failed: {}", std::io::Error::last_os_error()),
+            ));
+        }
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_regular_readonly(path: &Path) -> Result<File, (bool, String)> {
+    let file = File::open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            (true, format!("file not found: {}", path.display()))
+        } else {
+            (false, format!("failed to open {}: {e}", path.display()))
+        }
+    })?;
+    let meta = file
+        .metadata()
+        .map_err(|e| (false, format!("failed to stat {}: {e}", path.display())))?;
+    if !meta.file_type().is_file() {
+        return Err((
+            false,
+            format!("path is not a regular file: {}", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
+struct SharedLock<'a>(&'a File);
+
+impl<'a> SharedLock<'a> {
+    #[cfg(unix)]
+    fn acquire(file: &'a File) -> Result<Self, String> {
+        loop {
+            let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) };
+            if ret == 0 {
+                return Ok(Self(file));
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!("flock LOCK_SH failed: {err}"));
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn acquire(_file: &'a File) -> Result<Self, String> {
+        Err("shared file locking is unsupported on this platform".into())
+    }
+}
+
+impl Drop for SharedLock<'_> {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe {
+            libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
+    let nibble = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (byte, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+        *byte = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    }
+    Some(out)
+}
+
+fn load_verifying_key(path: &Path) -> Result<ed25519_dalek::VerifyingKey, String> {
+    let file = open_regular_readonly(path).map_err(|(_, msg)| msg)?;
+    let mut buf = Vec::new();
+    file.take(1025)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read verifying key {}: {e}", path.display()))?;
+    if buf.len() > 1024 {
+        return Err(format!(
+            "verifying key file {} is too large (expected 32 raw bytes or 64 hex chars)",
+            path.display()
+        ));
+    }
+    let raw: [u8; 32] = if buf.len() == 32 {
+        buf.try_into().expect("length checked")
+    } else if let Ok(text) = std::str::from_utf8(&buf) {
+        decode_hex_32(text.trim()).ok_or_else(|| {
+            format!(
+                "verifying key {} must be 32 raw bytes or 64 hex characters",
+                path.display()
+            )
+        })?
+    } else {
+        return Err(format!(
+            "verifying key {} must be 32 raw bytes or 64 hex characters",
+            path.display()
+        ));
+    };
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&raw)
+        .map_err(|e| format!("invalid Ed25519 verifying key {}: {e}", path.display()))?;
+    if key.is_weak() {
+        return Err(format!(
+            "verifying key {} is a weak/small-order Ed25519 key",
+            path.display()
+        ));
+    }
+    Ok(key)
 }
 
 /// Why one pass did not end in a valid chain.
@@ -59,17 +222,19 @@ enum Failure {
     Io(String),
 }
 
-/// One end-to-end pass: open, parse and verify, one line resident at a time. A non-blank line
-/// that does not parse is handed to the verifier as an error, so it fails the chain at the
-/// position it would have occupied; a verifier that skipped what it could not read would call
-/// a torn or vandalised tail "valid" while the library and Python verifiers reject it.
+/// One end-to-end pass: open (rejecting symlinks/FIFOs), acquire LOCK_SH, parse and verify,
+/// one line resident at a time. A non-blank line that does not parse is handed to the verifier
+/// as an error, so it fails the chain at the position it would have occupied; a verifier that
+/// skipped what it could not read would call a torn or vandalised tail "valid" while the
+/// library and Python verifiers reject it.
 fn run_once(path: &Path, policy: &VerificationPolicy) -> Result<ChainVerificationReport, Failure> {
-    let file = File::open(path).map_err(|e| Failure::Io(format!("failed to read file: {e}")))?;
+    let file = open_regular_readonly(path).map_err(|(_, detail)| Failure::Io(detail))?;
+    let _lock = SharedLock::acquire(&file).map_err(Failure::Io)?;
     let mut io_error = None;
     let mut last_line = 0;
     // `RecordLines` is the framing `FileLedger` and the Python package use: LF ends a record,
     // and a line that is not UTF-8 is a malformed record (exit 1), not a read error (exit 2).
-    let records = RecordLines::new(BufReader::new(file))
+    let records = RecordLines::new(BufReader::new(&file))
         .map_while(|record| match record {
             Ok((line_no, parsed)) => {
                 last_line = line_no;
@@ -86,6 +251,7 @@ fn run_once(path: &Path, policy: &VerificationPolicy) -> Result<ChainVerificatio
             })
         });
     let outcome = policy.verify_stream(records);
+    drop(_lock);
     if let Some(detail) = io_error {
         return Err(Failure::Io(detail));
     }
@@ -155,7 +321,7 @@ fn emit_failure(
 fn emit_success(
     json_mode: bool,
     report: &ChainVerificationReport,
-    anchor: Option<&ChainAnchor>,
+    cli_anchors: &[ChainAnchor],
     elapsed: std::time::Duration,
 ) {
     let total = report.total_events;
@@ -198,10 +364,66 @@ fn emit_success(
             "  Elapsed:       {:.2} ms end to end, open+parse+verify ({rate:.0} events/sec)",
             ms(elapsed)
         );
-        if let Some(a) = anchor {
+        for a in cli_anchors {
             println!("  Anchor (seq {}): MATCHED ({})", a.sequence, a.event_hash);
         }
     }
+}
+
+fn exit_usage(json_mode: bool, detail: &str) -> ! {
+    if json_mode {
+        let out = serde_json::json!({ "valid": false, "error": detail });
+        println!("{out}");
+    } else {
+        eprintln!("Error: {detail}");
+    }
+    std::process::exit(2);
+}
+
+fn load_anchor_file(file_path: &Path) -> Result<Vec<ChainAnchor>, String> {
+    let mut file =
+        open_regular_readonly(file_path).map_err(|(_, msg)| format!("anchor file error: {msg}"))?;
+    let mut content = String::new();
+    file.read_to_string(&mut content)
+        .map_err(|e| format!("failed to read anchor file {}: {e}", file_path.display()))?;
+    let val: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|e| format!("invalid JSON in anchor file {}: {e}", file_path.display()))?;
+    let checkpoints_arr = if let Some(arr) = val.get("checkpoints").and_then(|c| c.as_array()) {
+        arr.clone()
+    } else if let Some(arr) = val.as_array() {
+        arr.clone()
+    } else if val.is_object() {
+        vec![val]
+    } else {
+        return Err(format!(
+            "anchor file {} must contain a checkpoint object or array",
+            file_path.display()
+        ));
+    };
+    if checkpoints_arr.is_empty() {
+        return Err(format!(
+            "anchor file {} contains no checkpoints (empty anchor set)",
+            file_path.display()
+        ));
+    }
+    let mut anchors = Vec::with_capacity(checkpoints_arr.len());
+    for cp in checkpoints_arr {
+        let seq = cp
+            .get("sequence")
+            .and_then(|s| s.as_u64())
+            .or_else(|| cp.get("seq").and_then(|s| s.as_u64()))
+            .ok_or_else(|| format!("checkpoint missing sequence in {}", file_path.display()))?;
+        let hash = cp
+            .get("head_hash")
+            .and_then(|h| h.as_str())
+            .or_else(|| cp.get("event_hash").and_then(|h| h.as_str()))
+            .ok_or_else(|| format!("checkpoint missing head_hash in {}", file_path.display()))?;
+        anchors.push(ChainAnchor {
+            sequence: seq,
+            event_hash: hash.to_string(),
+        });
+    }
+    Ok(anchors)
 }
 
 fn main() {
@@ -210,8 +432,9 @@ fn main() {
     let mut ledger_path: Option<PathBuf> = None;
     let mut json_mode = false;
     let mut benchmark_mode = false;
-    let mut anchor: Option<ChainAnchor> = None;
-    let mut file_anchors: Vec<ChainAnchor> = Vec::new();
+    let mut cli_anchors: Vec<ChainAnchor> = Vec::new();
+    let mut anchor_file_paths: Vec<PathBuf> = Vec::new();
+    let mut verifying_key_path: Option<PathBuf> = None;
     let mut legacy_timestamps_before: Option<u64> = None;
 
     let mut i = 1;
@@ -246,70 +469,25 @@ fn main() {
                     }
                 }
             }
+            "--verifying-key" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Error: --verifying-key requires <PATH>");
+                    std::process::exit(2);
+                }
+                if verifying_key_path.is_some() {
+                    eprintln!("Error: --verifying-key may only be specified once");
+                    std::process::exit(2);
+                }
+                verifying_key_path = Some(PathBuf::from(&args[i]));
+            }
             "--anchor-file" => {
                 i += 1;
                 if i >= args.len() {
                     eprintln!("Error: --anchor-file requires <PATH>");
                     std::process::exit(2);
                 }
-                let file_path = PathBuf::from(&args[i]);
-                if !file_path.exists() {
-                    eprintln!("Error: anchor file not found: {}", file_path.display());
-                    std::process::exit(2);
-                }
-                let content = match std::fs::read_to_string(&file_path) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        eprintln!("Error: failed to read anchor file: {e}");
-                        std::process::exit(2);
-                    }
-                };
-                let val: serde_json::Value = match serde_json::from_str(&content) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        eprintln!("Error: invalid JSON in anchor file: {e}");
-                        std::process::exit(2);
-                    }
-                };
-                let checkpoints_arr =
-                    if let Some(arr) = val.get("checkpoints").and_then(|c| c.as_array()) {
-                        arr.clone()
-                    } else if let Some(arr) = val.as_array() {
-                        arr.clone()
-                    } else if val.is_object() {
-                        vec![val]
-                    } else {
-                        eprintln!("Error: anchor file must contain a checkpoint object or array");
-                        std::process::exit(2);
-                    };
-                for cp in checkpoints_arr {
-                    let seq = match cp
-                        .get("sequence")
-                        .and_then(|s| s.as_u64())
-                        .or_else(|| cp.get("seq").and_then(|s| s.as_u64()))
-                    {
-                        Some(s) => s,
-                        None => {
-                            eprintln!("Error: checkpoint missing sequence");
-                            std::process::exit(2);
-                        }
-                    };
-                    let hash = match cp
-                        .get("head_hash")
-                        .and_then(|h| h.as_str())
-                        .or_else(|| cp.get("event_hash").and_then(|h| h.as_str()))
-                    {
-                        Some(h) => h.to_string(),
-                        None => {
-                            eprintln!("Error: checkpoint missing head_hash");
-                            std::process::exit(2);
-                        }
-                    };
-                    file_anchors.push(ChainAnchor {
-                        sequence: seq,
-                        event_hash: hash,
-                    });
-                }
+                anchor_file_paths.push(PathBuf::from(&args[i]));
             }
             "--anchor" => {
                 i += 1;
@@ -329,7 +507,7 @@ fn main() {
                         std::process::exit(2);
                     }
                 };
-                anchor = Some(ChainAnchor {
+                cli_anchors.push(ChainAnchor {
                     sequence,
                     event_hash: parts[1].to_string(),
                 });
@@ -339,6 +517,12 @@ fn main() {
                     eprintln!("Error: unknown option '{other}'");
                     std::process::exit(2);
                 } else {
+                    if ledger_path.is_some() {
+                        eprintln!(
+                            "Error: multiple ledger paths provided; specify only one <LEDGER_FILE>"
+                        );
+                        std::process::exit(2);
+                    }
                     ledger_path = Some(PathBuf::from(other));
                 }
             }
@@ -347,29 +531,45 @@ fn main() {
     }
 
     let path = ledger_path
-        .or_else(|| std::env::var("ARGUS_AUDIT_PATH").ok().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("/opt/data/runtime/argus/audit.jsonl"));
+        .or_else(|| {
+            std::env::var("ARGUS_LEDGER_PATH")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| {
+            std::env::var("ARGUS_AUDIT_PATH")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        });
+    let Some(path) = path else {
+        exit_usage(
+            json_mode,
+            "no ledger file specified: pass <LEDGER_FILE> or set ARGUS_LEDGER_PATH / ARGUS_AUDIT_PATH",
+        );
+    };
 
-    if !path.exists() {
-        if json_mode {
-            let out = serde_json::json!({
-                "valid": false,
-                "error": "file not found",
-                "path": path.display().to_string(),
-            });
-            println!("{out}");
-        } else {
-            eprintln!("Error: audit file not found: {}", path.display());
+    let verifying_key = match verifying_key_path.as_deref() {
+        Some(kp) => match load_verifying_key(kp) {
+            Ok(vk) => Some(vk),
+            Err(msg) => exit_usage(json_mode, &msg),
+        },
+        None => None,
+    };
+
+    let mut all_anchors = cli_anchors.clone();
+    for af in &anchor_file_paths {
+        match load_anchor_file(af) {
+            Ok(loaded) => all_anchors.extend(loaded),
+            Err(msg) => exit_usage(json_mode, &msg),
         }
-        std::process::exit(2);
     }
 
-    // The CLI has no key input yet, so signatures are not checked here; the library does when
-    // `verifying_key` is set.
     let policy = VerificationPolicy {
-        anchor: anchor.clone(),
-        anchors: file_anchors,
-        verifying_key: None,
+        anchor: None,
+        anchors: all_anchors,
+        verifying_key,
         legacy_timestamps_before,
     };
 
@@ -426,7 +626,7 @@ fn main() {
     let elapsed = t0.elapsed();
     match result {
         Ok(report) => {
-            emit_success(json_mode, &report, anchor.as_ref(), elapsed);
+            emit_success(json_mode, &report, &cli_anchors, elapsed);
             std::process::exit(0);
         }
         Err(Failure::Integrity(position, error, warnings)) => {

@@ -47,6 +47,17 @@ fn report_to_dict<'py>(
     Ok(out)
 }
 
+/// Compressed Ed25519 identity point (order 1): valid curve encoding accepted by
+/// `VerifyingKey::from_bytes`, unconditionally rejected by `verify_strict`. Substituting it
+/// when a caller supplies a 32-byte key that is not on the curve keeps native verification
+/// aligned with the pure-Python loop: an empty chain still verifies as valid, earlier
+/// structural/hash faults at sequence 1 still report first, and any signature check fails with
+/// `InvalidSignature` rather than raising `ValueError`.
+const INVALID_KEY_SENTINEL: [u8; 32] = [
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
 /// Verify an iterable of ledger lines (each one JSON record, blanks already removed). A line
 /// is a `str` or the stored `bytes`.
 ///
@@ -73,10 +84,11 @@ fn verify_lines<'py>(
                 .as_slice()
                 .try_into()
                 .map_err(|_| PyValueError::new_err("verifying_key must be a 32-byte Ed25519 public key"))?;
-            Some(
-                ed25519_dalek::VerifyingKey::from_bytes(&raw)
-                    .map_err(|e| PyValueError::new_err(format!("verifying_key is not a valid Ed25519 key: {e}")))?,
-            )
+            let vk = ed25519_dalek::VerifyingKey::from_bytes(&raw).unwrap_or_else(|_| {
+                ed25519_dalek::VerifyingKey::from_bytes(&INVALID_KEY_SENTINEL)
+                    .expect("identity point is a valid compressed Edwards point")
+            });
+            Some(vk)
         }
     };
     let policy = VerificationPolicy {

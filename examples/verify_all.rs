@@ -19,8 +19,25 @@ fn compute_v1(
 }
 
 fn main() {
-    let path = "/opt/data/runtime/argus/audit.jsonl";
-    let file = File::open(path).expect("open file");
+    let path = std::env::args()
+        .nth(1)
+        .or_else(|| {
+            std::env::var("ARGUS_LEDGER_PATH")
+                .ok()
+                .filter(|v| !v.is_empty())
+        })
+        .or_else(|| {
+            std::env::var("ARGUS_AUDIT_PATH")
+                .ok()
+                .filter(|v| !v.is_empty())
+        })
+        .unwrap_or_else(|| {
+            eprintln!(
+                "Usage: verify_all <LEDGER_FILE> (or set ARGUS_LEDGER_PATH / ARGUS_AUDIT_PATH)"
+            );
+            std::process::exit(2);
+        });
+    let file = File::open(&path).expect("cannot open audit.jsonl");
     let reader = BufReader::new(file);
 
     let mut lines = Vec::new();

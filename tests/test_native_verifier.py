@@ -189,6 +189,17 @@ class NativeVerifierTest(unittest.TestCase):
         native, pure = self._both(path, verify_key=ed25519_public_key(bytes(range(1, 33))))
         self._assert_same(native, pure, "wrong key")
         self.assertEqual((native.valid, native.first_broken_sequence), (False, 1))
+        # A 32-byte value that is not on the Ed25519 curve must agree with pure Python
+        # (valid=False at sequence 1, not an uncaught ValueError; empty chain stays valid=True).
+        invalid_point = bytes([2]) + bytes(31)
+        native, pure = self._both(path, verify_key=invalid_point)
+        self._assert_same(native, pure, "invalid curve point")
+        self.assertEqual((native.valid, native.first_broken_sequence), (False, 1))
+        empty_path = self._path("empty_invalid_key")
+        Path(empty_path).write_bytes(b"")
+        native, pure = self._both(empty_path, verify_key=invalid_point)
+        self._assert_same(native, pure, "empty invalid curve point")
+        self.assertTrue(native.valid)
 
     # --- to_json_line parity (issue #15) ---------------------------------------------------
 

@@ -17,7 +17,7 @@ Agents run commands, call APIs and edit files. Afterwards the log is the only ac
 - **Edits found, with their position.** Verification walks the chain and reports the first event whose hash or link does not check out.
 - **Anchors for full rewrites.** Keep the latest sequence number and hash somewhere the writer cannot change. Verifying against that anchor catches a history that was rewritten, rolled back or truncated.
 - **Optional signatures.** With a signing key, each event also carries an HMAC-SHA256 or Ed25519 signature that verification checks.
-- **Local storage.** Both the Rust crate (`FileLedger`) and the Python package (`AppendOnlyLedger`) write a JSON Lines file under a POSIX file lock with `0600` permissions and `sync_data` durability. The Rust crate additionally provides `InMemoryLedger`.
+- **Local storage.** Both the Rust crate (`FileLedger`) and the Python package (`AppendOnlyLedger`) write a JSON Lines file under a POSIX file lock with `0600` file / `0700` directory permissions, `O_NOFOLLOW` symlink/non-regular-file rejection, and `fsync` + naming-chain durability. The Rust crate additionally provides `InMemoryLedger`.
 - **No network code.** The ledger runs locally and sends nothing anywhere.
 
 ## Install
@@ -102,9 +102,9 @@ lower than the verify-phase-only figure above because parsing dominates.
 - **Detection, not prevention:** Argus cannot stop someone with write access from editing storage. It makes the edit visible.
 - **Linear chain:** Verification reads every event, so it takes time proportional to the ledger's length, and there are no inclusion proofs for single events.
 - **Anchoring requirement:** An unanchored chain that is rewritten and re-hashed from genesis is internally consistent. Keep the latest sequence number and hash somewhere the writer cannot change, and verify against it, to detect a complete rewrite.
-- **Storage scope:** The Rust crate provides `InMemoryLedger` and `FileLedger`. The Python package writes a local JSONL file locked with `fcntl`, so it runs on Linux and macOS, not Windows.
+- **Storage scope:** The Rust crate provides `InMemoryLedger` and `FileLedger`. Both `FileLedger` and the Python `AppendOnlyLedger` write a local JSONL file locked with POSIX `flock` and fail closed on non-Unix platforms (Linux and macOS, not Windows).
 - **Not independently assessed:** No security review or certification has been completed. Designed for local and disconnected use.
-- **`argus_ledger.proofweave` is experimental:** the policy/evidence binding helpers may change or be removed before 1.0. `RAGTriadBinding.to_payload_dict()` emits float scores, which the ledger refuses; convert scores to integers (basis points) before appending.
+- **`argus_ledger.proofweave` is experimental:** the policy/evidence binding helpers may change or be removed before 1.0. `RAGTriadBinding.to_payload_dict()` serializes scores as integer basis points (`*_bps`) so records can be appended directly without floats.
 
 ## Security
 
