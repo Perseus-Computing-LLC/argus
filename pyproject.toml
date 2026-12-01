@@ -29,6 +29,9 @@ Homepage = "https://telarch.ai/argus"
 Documentation = "https://docs.rs/argus-ledger"
 Repository = "https://github.com/Perseus-Computing-LLC/argus"
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/argus_ledger", "src/argus"]
+
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
 pythonpath = ["src", "tests"]
