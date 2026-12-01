@@ -293,3 +293,171 @@ fn tracekit_tail_cut_detected_by_anchor_file() {
     assert_eq!(json_bogus["valid"], false);
     assert_eq!(json_bogus["first_broken_sequence"], 10);
 }
+
+#[test]
+fn empty_anchor_files_fail_closed_with_exit_2() {
+    let path = scratch("empty_anchor_file");
+    let ledger = FileLedger::new(&path).unwrap();
+    ledger.append("ev", "actor", "{}").unwrap();
+
+    for (name, body) in [
+        ("empty_array.json", "[]"),
+        ("empty_checkpoints.json", r#"{"checkpoints": []}"#),
+    ] {
+        let af = path.with_file_name(name);
+        std::fs::write(&af, body).unwrap();
+        let (code, json, _) = run(&[
+            "--json",
+            "--anchor-file",
+            af.to_str().unwrap(),
+            path.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 2, "{name} must fail closed with exit 2: {json}");
+        assert_eq!(json["valid"], false);
+    }
+}
+
+#[test]
+fn verifying_key_flag_checks_ed25519_signatures_raw_and_hex() {
+    let path = scratch("verifying_key");
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(&[0x42u8; 32]);
+    let verifying_bytes = signing_key.verifying_key().to_bytes();
+
+    let ledger = FileLedger::with_signing_key(&path, signing_key.clone()).unwrap();
+    ledger.append("ev.1", "actor", r#"{"n":1}"#).unwrap();
+    ledger.append("ev.2", "actor", r#"{"n":2}"#).unwrap();
+
+    // 1. 32-byte raw verifying key passes.
+    let raw_key_path = path.with_file_name("vk.raw");
+    std::fs::write(&raw_key_path, verifying_bytes).unwrap();
+    let (code, json, stderr) = run(&[
+        "--json",
+        "--verifying-key",
+        raw_key_path.to_str().unwrap(),
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "raw key failed: {json} {stderr}");
+    assert_eq!(json["valid"], true);
+
+    // 2. 64-char hex verifying key passes.
+    let hex_key_path = path.with_file_name("vk.hex");
+    let hex: String = verifying_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(&hex_key_path, format!("{hex}\n")).unwrap();
+    let (code, json, stderr) = run(&[
+        "--json",
+        "--verifying-key",
+        hex_key_path.to_str().unwrap(),
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "hex key failed: {json} {stderr}");
+    assert_eq!(json["valid"], true);
+
+    // 3. Wrong verifying key fails with exit 1.
+    let wrong_key = ed25519_dalek::SigningKey::from_bytes(&[0x99u8; 32]);
+    let wrong_path = path.with_file_name("vk_wrong.raw");
+    std::fs::write(&wrong_path, wrong_key.verifying_key().to_bytes()).unwrap();
+    let (code, json, _) = run(&[
+        "--json",
+        "--verifying-key",
+        wrong_path.to_str().unwrap(),
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "wrong key must fail verification: {json}");
+    assert_eq!(json["valid"], false);
+    assert_eq!(json["first_broken_sequence"], 1);
+
+    // 4. Weak/identity verifying key fails closed with exit 2.
+    let weak_path = path.with_file_name("vk_weak.raw");
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    std::fs::write(&weak_path, identity).unwrap();
+    let (code, json, _) = run(&[
+        "--json",
+        "--verifying-key",
+        weak_path.to_str().unwrap(),
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 2, "weak key must fail with exit 2: {json}");
+    assert_eq!(json["valid"], false);
+}
+
+#[test]
+fn duplicate_positional_and_multiple_anchor_flags() {
+    let path = scratch("multi_anchors");
+    let ledger = FileLedger::new(&path).unwrap();
+    let ev1 = ledger.append("ev.1", "actor", r#"{"n":1}"#).unwrap();
+    let ev2 = ledger.append("ev.2", "actor", r#"{"n":2}"#).unwrap();
+
+    // Duplicate positional ledger path -> exit 2.
+    let out = Command::new(env!("CARGO_BIN_EXE_argus-verify"))
+        .args([path.to_str().unwrap(), path.to_str().unwrap()])
+        .output()
+        .expect("run argus-verify");
+    assert_eq!(out.status.code(), Some(2));
+
+    // Two valid --anchor flags both pass.
+    let a1 = format!("{}:{}", ev1.sequence, ev1.event_hash);
+    let a2 = format!("{}:{}", ev2.sequence, ev2.event_hash);
+    let (code, json, _) = run(&[
+        "--json",
+        "--anchor",
+        &a1,
+        "--anchor",
+        &a2,
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "both valid anchors must pass: {json}");
+
+    // First anchor invalid, second valid -> MUST fail (first anchor was not overwritten!).
+    let bad1 = format!("{}:{}", ev1.sequence, "0".repeat(64));
+    let (code, json, _) = run(&[
+        "--json",
+        "--anchor",
+        &bad1,
+        "--anchor",
+        &a2,
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "first bad anchor must not be overwritten: {json}");
+    assert_eq!(json["valid"], false);
+    assert_eq!(json["first_broken_sequence"], 1);
+}
+
+#[test]
+fn missing_ledger_path_requires_explicit_arg_or_env() {
+    let out = Command::new(env!("CARGO_BIN_EXE_argus-verify"))
+        .env_remove("ARGUS_LEDGER_PATH")
+        .env_remove("ARGUS_AUDIT_PATH")
+        .arg("--json")
+        .output()
+        .expect("run argus-verify");
+    assert_eq!(out.status.code(), Some(2));
+
+    let path = scratch("env_path");
+    let ledger = FileLedger::new(&path).unwrap();
+    ledger.append("ev.1", "actor", "{}").unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_argus-verify"))
+        .env("ARGUS_LEDGER_PATH", &path)
+        .env_remove("ARGUS_AUDIT_PATH")
+        .arg("--json")
+        .output()
+        .expect("run argus-verify");
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_ledger_path_refused_with_exit_2() {
+    use std::os::unix::fs::symlink;
+
+    let path = scratch("cli_symlink");
+    let ledger = FileLedger::new(&path).unwrap();
+    ledger.append("ev.1", "actor", "{}").unwrap();
+
+    let link = path.with_file_name("link.jsonl");
+    symlink(&path, &link).unwrap();
+    let (code, json, _) = run(&["--json", link.to_str().unwrap()]);
+    assert_eq!(code, 2, "symlink must be refused with exit 2: {json}");
+    assert_eq!(json["valid"], false);
+}

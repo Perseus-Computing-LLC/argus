@@ -4,8 +4,25 @@ use std::time::Instant;
 
 fn main() {
     println!("Argus Rust Live Ledger Verification Benchmark");
-    let path = "/opt/data/runtime/argus/audit.jsonl";
-    let file = match File::open(path) {
+    let path = std::env::args()
+        .nth(1)
+        .or_else(|| {
+            std::env::var("ARGUS_LEDGER_PATH")
+                .ok()
+                .filter(|v| !v.is_empty())
+        })
+        .or_else(|| {
+            std::env::var("ARGUS_AUDIT_PATH")
+                .ok()
+                .filter(|v| !v.is_empty())
+        })
+        .unwrap_or_else(|| {
+            eprintln!(
+                "Usage: verify_live <LEDGER_FILE> (or set ARGUS_LEDGER_PATH / ARGUS_AUDIT_PATH)"
+            );
+            std::process::exit(2);
+        });
+    let file = match File::open(&path) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("Failed to open {path}: {e}");

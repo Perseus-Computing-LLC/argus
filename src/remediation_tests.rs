@@ -1329,3 +1329,223 @@ fn r3_writers_refuse_payloads_deeper_than_the_limit() {
     assert!(file.verify_chain().unwrap().valid);
     assert!(memory.verify_chain().unwrap().valid);
 }
+
+#[cfg(unix)]
+#[test]
+fn review20261201_file_ledger_refuses_symlinks_on_all_ops() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let tmp = tempfile_dir("rev_symlink");
+    let target = tmp.join("real.jsonl");
+    let real_ledger = FileLedger::new(&target).unwrap();
+    real_ledger
+        .append("ev.real", "agent", r#"{"ok":true}"#)
+        .unwrap();
+    // Loosen target permissions to verify FileLedger::new(&link) does NOT follow the symlink to chmod it.
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let link = tmp.join("link.jsonl");
+    symlink(&target, &link).unwrap();
+
+    // open() is best-effort and uses O_NOFOLLOW so it never touches the symlink target.
+    let link_ledger = FileLedger::new(&link).unwrap();
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o644,
+        "FileLedger::new must not follow symlink to chmod target"
+    );
+
+    assert!(link_ledger.append("ev.bad", "agent", "{}").is_err());
+    assert!(link_ledger.head().is_err());
+    assert!(link_ledger.get_event(1).is_err());
+    assert!(link_ledger.all_events().is_err());
+    assert!(link_ledger.verify_chain().is_err());
+
+    // Target was never modified.
+    assert_eq!(real_ledger.verify_chain().unwrap().total_events, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn review20261201_file_ledger_refuses_fifo_without_blocking() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let tmp = tempfile_dir("rev_fifo");
+    let fifo = tmp.join("pipe.jsonl");
+    let c_path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo failed: {}", std::io::Error::last_os_error());
+
+    // O_NONBLOCK ensures construction and every operation return immediately without hanging
+    // on the FIFO, and fstat S_ISREG rejects every operation.
+    let ledger = FileLedger::new(&fifo).unwrap();
+    assert!(ledger.append("ev", "agent", "{}").is_err());
+    assert!(ledger.head().is_err());
+    assert!(ledger.get_event(1).is_err());
+    assert!(ledger.all_events().is_err());
+    assert!(ledger.verify_chain().is_err());
+}
+
+#[test]
+fn review20261201_file_ledger_refuses_foreign_non_ledger_file() {
+    let tmp = tempfile_dir("rev_foreign");
+    let path = tmp.join("foreign.txt");
+    let original = b"not a jsonl ledger at all, no trailing newline";
+    std::fs::write(&path, original).unwrap();
+
+    let ledger = FileLedger::new(&path).unwrap();
+    assert!(ledger.append("ev", "agent", "{}").is_err());
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        original,
+        "foreign file must not be truncated"
+    );
+    assert_eq!(
+        std::fs::read_dir(&tmp).unwrap().count(),
+        1,
+        "no sidecar may be created for a foreign file"
+    );
+}
+
+#[test]
+fn review20261201_file_ledger_clamps_long_filename_sidecar() {
+    let tmp = tempfile_dir("rev_long_sidecar");
+    let long_name = format!("{}.jsonl", "a".repeat(235));
+    assert!(long_name.len() <= 255);
+    let path = tmp.join(&long_name);
+    let ledger = FileLedger::new(&path).unwrap();
+    ledger.append("ev.1", "agent", r#"{"n":1}"#).unwrap();
+
+    let mut bytes = std::fs::read(&path).unwrap();
+    let torn_fragment = br#"{"sequence":2,"event_id":"cut"#;
+    bytes.extend_from_slice(torn_fragment);
+    std::fs::write(&path, &bytes).unwrap();
+
+    let ev2 = ledger.append("ev.2", "agent", r#"{"n":2}"#).unwrap();
+    assert_eq!(ev2.sequence, 2);
+    assert!(ledger.verify_chain().unwrap().valid);
+
+    let sidecars: Vec<_> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p != &path)
+        .collect();
+    assert_eq!(sidecars.len(), 1);
+    let sidecar_name = sidecars[0].file_name().unwrap().to_str().unwrap();
+    assert!(
+        sidecar_name.len() <= 255,
+        "sidecar name exceeded NAME_MAX: {}",
+        sidecar_name.len()
+    );
+    assert_eq!(std::fs::read(&sidecars[0]).unwrap(), torn_fragment);
+}
+
+#[cfg(unix)]
+#[test]
+fn review20261201_file_ledger_naming_chain_and_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile_dir("rev_naming");
+    let nested = tmp.join("a").join("b").join("audit.jsonl");
+    let ledger = FileLedger::new(&nested).unwrap();
+    // Constructor creates nothing.
+    assert!(!tmp.join("a").exists());
+
+    ledger.append("ev.1", "agent", r#"{"n":1}"#).unwrap();
+    assert_eq!(
+        std::fs::metadata(tmp.join("a"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(tmp.join("a").join("b"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // Pre-existing world-readable file (simulating interrupted create / external touch):
+    // append() still restores 0600 and flushes the naming chain cleanly.
+    let pre = tmp.join("pre_existing.jsonl");
+    std::fs::write(&pre, b"").unwrap();
+    std::fs::set_permissions(&pre, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let pre_ledger = FileLedger::new(&pre).unwrap();
+    pre_ledger.append("ev.1", "agent", r#"{"n":1}"#).unwrap();
+    assert_eq!(
+        std::fs::metadata(&pre).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(pre_ledger.verify_chain().unwrap().valid);
+}
+
+#[test]
+fn review20261201_file_ledger_invalidates_sparse_index_on_rotation_and_shrink() {
+    let tmp = tempfile_dir("rev_index_invalidation");
+    let path = tmp.join("audit.jsonl");
+    let ledger = FileLedger::new(&path).unwrap();
+    let ev1 = ledger.append("ev.old", "agent", r#"{"v":1}"#).unwrap();
+    let ev2 = ledger.append("ev.old", "agent", r#"{"v":2}"#).unwrap();
+    assert_eq!(
+        ledger.get_event(1).unwrap().unwrap().event_hash,
+        ev1.event_hash
+    );
+    assert_eq!(
+        ledger.get_event(2).unwrap().unwrap().event_hash,
+        ev2.event_hash
+    );
+
+    // Rotate/replace the file with a new inode containing different events.
+    let rotated = tmp.join("rotated.jsonl");
+    std::fs::rename(&path, &rotated).unwrap();
+    let fresh = FileLedger::new(&path).unwrap();
+    let new1 = fresh.append("ev.new", "agent", r#"{"v":99}"#).unwrap();
+
+    // Original ledger handle must invalidate its cached SparseIndex and see the new event.
+    assert_eq!(
+        ledger.get_event(1).unwrap().unwrap().event_hash,
+        new1.event_hash
+    );
+    assert!(ledger.get_event(2).unwrap().is_none());
+
+    // Shrink in place: truncate to empty and verify index is invalidated.
+    std::fs::write(&path, b"").unwrap();
+    assert!(ledger.get_event(1).unwrap().is_none());
+}
+
+#[test]
+fn review20261201_file_ledger_refuses_malformed_tail_timestamp_and_overflow() {
+    let tmp = tempfile_dir("rev_tail_ts_overflow");
+    let path = tmp.join("bad_ts.jsonl");
+    let ledger = FileLedger::new(&path).unwrap();
+    let ev1 = ledger.append("ev.1", "agent", r#"{"n":1}"#).unwrap();
+
+    // Corrupt timestamp to a non-RFC3339 string while keeping valid JSON structure.
+    let mut bad = ev1.clone();
+    bad.timestamp = "not-a-timestamp".to_string();
+    std::fs::write(&path, format!("{}\n", bad.to_json_line())).unwrap();
+    assert!(
+        ledger.append("ev.2", "agent", r#"{"n":2}"#).is_err(),
+        "append must refuse malformed tail timestamp instead of falling back to now_ns"
+    );
+
+    // Sequence at u64::MAX must fail with overflow rather than wrapping.
+    let max_seq_path = tmp.join("max_seq.jsonl");
+    let mut max_ev = ev1;
+    max_ev.sequence = u64::MAX;
+    std::fs::write(&max_seq_path, format!("{}\n", max_ev.to_json_line())).unwrap();
+    let max_ledger = FileLedger::new(&max_seq_path).unwrap();
+    assert!(
+        max_ledger.append("ev.overflow", "agent", "{}").is_err(),
+        "append must refuse sequence == u64::MAX"
+    );
+}

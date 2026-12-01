@@ -33,4 +33,5 @@ Repository = "https://github.com/Perseus-Computing-LLC/argus"
 addopts = ["--import-mode=importlib"]
 pythonpath = ["src", "tests"]
 testpaths = ["tests"]
+python_files = ["test_*.py", "review1_*.py", "rv1110_*.py"]
 

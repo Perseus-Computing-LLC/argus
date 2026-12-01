@@ -22,7 +22,7 @@ Independent security reviewers should audit the following four core subsystems:
   - Lexicographically sorted dictionary keys by Unicode codepoints.
   - Compact separators (`","` and `":"`, zero unnecessary whitespace).
   - Explicit rejection of `NaN`, `Infinity`, and unquoted floating-point edge cases.
-- **Reference Code:** `src/argus_ledger/canonical.py` (Python) and `src/canonical.rs` / `src/lib.rs` (Rust).
+- **Reference Code:** `src/argus_ledger/canonical.py` (Python) and `src/lib.rs` (Rust).
 
 ### B. Anchor and Checkpoint Signing
 - **Objective:** Evaluate the cryptographic integrity of out-of-band anchors and event signatures against forged history.
@@ -37,7 +37,7 @@ Independent security reviewers should audit the following four core subsystems:
 - **Invariants:**
   - Events must have timestamps strictly greater than their predecessor ($t_i > t_{i-1}$) evaluated as UTC instants.
   - Legacy cutoffs (`legacy_timestamps_before`) must require strict monotonicity from the cutoff sequence onwards while strictly maintaining hash chain continuity across all records.
-- **Reference Code:** `src/argus_ledger/ledger.py` and `src/verification.rs`.
+- **Reference Code:** `src/argus_ledger/ledger.py` (Python) and `src/lib.rs` / `src/file_ledger.rs` (Rust).
 
 ### D. Threat Model for Local Attackers with Raw File Write Access
 - **Assumed Adversary:** An attacker possessing local operating-system privileges capable of directly writing, modifying, or truncating the raw `audit.jsonl` file.
