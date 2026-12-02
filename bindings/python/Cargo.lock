@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "argus-ledger"
-version = "0.1.0-alpha.10"
+version = "0.1.0-alpha.11"
 dependencies = [
  "ed25519-dalek",
  "getrandom",
@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "argus-ledger-native"
-version = "0.1.0-alpha.10"
+version = "0.1.0-alpha.11"
 dependencies = [
  "argus-ledger",
  "ed25519-dalek",

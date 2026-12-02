@@ -1,9 +1,11 @@
 name: Release
 
-# A tag builds and tests the crate and the Python package, attests them, checks that the wheel
-# installs with its dependencies on Ubuntu and macOS arm64, and creates a GitHub release that names
-# the commit. Publishing to PyPI and crates.io runs in the protected `pypi` and `crates-io`
-# environments, so nothing is published until a required reviewer approves the deployment.
+# A tag builds the argus_ledger_native extension wheels (manylinux x86_64/aarch64, macOS universal2,
+# Windows x86_64, plus an sdist), builds and tests the crate and the Python package, attests them,
+# checks that the wheel installs with its dependencies (and optional [native] extra resolved from the
+# same release files) on Ubuntu and macOS arm64, and creates a GitHub release that names the commit.
+# Publishing to PyPI and crates.io runs in the protected `pypi` and `crates-io` environments, so
+# nothing is published until a required reviewer approves the deployment.
 # Pull requests run the same build and install jobs; attestation, release and publishing are tag-only.
 
 on:
@@ -17,8 +19,55 @@ permissions:
   contents: read
 
 jobs:
+  native:
+    name: argus_ledger_native wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: manylinux-x86_64, os: ubuntu-latest, target: x86_64, manylinux: auto, sdist: true }
+          - { name: manylinux-aarch64, os: ubuntu-24.04-arm, target: aarch64, manylinux: auto, sdist: false }
+          - { name: macos-universal2, os: macos-15, target: universal2-apple-darwin, manylinux: "", sdist: false }
+          - { name: windows-x86_64, os: windows-latest, target: x86_64, manylinux: "", sdist: false }
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # The sdist goes first: the manylinux wheel builds inside a container that leaves native-dist root-owned.
+      - name: Build the extension sdist
+        if: matrix.sdist
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          working-directory: bindings/python
+          command: sdist
+          args: --out ../../native-dist
+
+      # abi3-py311: one wheel per platform covers every CPython >= 3.11.
+      - name: Build the extension wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          working-directory: bindings/python
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out ../../native-dist
+          sccache: "false"
+
+      - name: Upload the extension distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.name }}
+          path: native-dist/
+          if-no-files-found: error
+
   build:
     name: Build, test and attest
+    needs: native
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -32,6 +81,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, pinned 2026-10-25
         with:
           toolchain: 1.97.1
+          components: rustfmt, clippy
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -45,7 +95,8 @@ jobs:
           ref = os.environ["GITHUB_REF"]
           tag = os.environ["GITHUB_REF_NAME"] if ref.startswith("refs/tags/") else None
           cargo = tomllib.loads(pathlib.Path("Cargo.toml").read_text())["package"]["version"]
-          python = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
+          proj = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]
+          python = proj["version"]
           native_cargo = tomllib.loads(pathlib.Path("bindings/python/Cargo.toml").read_text())["package"]["version"]
           native_python = tomllib.loads(pathlib.Path("bindings/python/pyproject.toml").read_text())["project"]["version"]
           pep440 = re.sub(r"-(alpha|beta|rc)\.", lambda m: {"alpha": "a", "beta": "b", "rc": "rc"}[m.group(1)], cargo)
@@ -58,6 +109,9 @@ jobs:
               problems.append(f"bindings/python/Cargo.toml {native_cargo} != {cargo}")
           if native_python != pep440:
               problems.append(f"bindings/python/pyproject.toml {native_python} != {pep440}")
+          opt_native = proj.get("optional-dependencies", {}).get("native", [])
+          if f"argus-ledger-native=={pep440}" not in opt_native:
+              problems.append(f"pyproject.toml [native] lacks argus-ledger-native=={pep440}: {opt_native}")
           for init in pathlib.Path("src").glob("*/__init__.py"):
               found = re.search(r'^__version__ = "([^"]+)"', init.read_text(), re.M)
               if found and found.group(1) != python:
@@ -89,10 +143,18 @@ jobs:
       - name: Build sdist and wheel
         run: python -m build
 
+      - name: Download the extension distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-*
+          path: native-dist
+          merge-multiple: true
+
       - name: Collect release files and checksums
         run: |
           mkdir release
-          cp dist/*.whl dist/*.tar.gz target/package/*.crate release/
+          cp dist/*.whl dist/*.tar.gz native-dist/*.whl native-dist/*.tar.gz target/package/*.crate release/
+          ls release
           cd release && sha256sum * > SHA256SUMS && cat SHA256SUMS
 
       - name: Attest build provenance
@@ -131,24 +193,25 @@ jobs:
           name: release-files
           path: release
 
-      # No --no-deps: dependencies resolve from PyPI exactly as `pip install argus-ledger` would.
-      - name: Install the wheel and verify a ledger
+      # No --no-deps: dependencies resolve from PyPI; argus-ledger-native resolves from release files.
+      - name: Install the wheel with [native] and verify a ledger
         shell: bash
         run: |
           python -m venv "$RUNNER_TEMP/venv"
           PY="$RUNNER_TEMP/venv/bin/python"
           "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install release/*.whl
+          WHEEL=$(ls release/argus_ledger-0*.whl)
+          "$PY" -m pip install --find-links release "${WHEEL}[native]"
           "$PY" - <<'EOF'
           import pathlib, platform, tempfile
-          import argus_ledger
+          import argus, argus_ledger, argus_ledger_native
           from argus_ledger import AppendOnlyLedger
           with tempfile.TemporaryDirectory() as tmp:
-              # Ed25519 signing needs every declared dependency, cryptography included.
               ledger = AppendOnlyLedger(str(pathlib.Path(tmp) / "smoke.jsonl"), signing_key=bytes(range(32)), use_ed25519=True)
               event = ledger.append("smoke", "release-check", {"installed": True})
               assert ledger.verify_chain(anchor=event.anchor()).valid
-          print(platform.system(), platform.machine(), "argus-ledger", argus_ledger.__version__, "with Ed25519")
+          print(platform.system(), platform.machine(), "argus-ledger", argus_ledger.__version__,
+                "argus_ledger_native", argus_ledger_native.crate_version(), "compat", argus.__version__)
           EOF
 
   github-release:
@@ -198,12 +261,24 @@ jobs:
           name: release-files
           path: release
 
-      - name: Keep only the Python distributions
-        run: mkdir dist && cp release/*.whl release/*.tar.gz dist/
+      - name: Keep only the Python distributions, one project per directory
+        run: |
+          mkdir dist-native dist
+          cp release/argus_ledger_native-*.whl release/argus_ledger_native-*.tar.gz dist-native/
+          cp release/argus_ledger-0*.whl release/argus_ledger-0*.tar.gz dist/
+          ls dist-native dist
 
-      # Trusted publishing: no stored token. PyPI records the repository, workflow and commit.
-      - name: Publish
+      # Trusted publishing: both projects (argus-ledger-native, argus-ledger) use this workflow + environment.
+      # Publish the native extension first so `pip install argus-ledger[native]==<version>` resolves immediately.
+      - name: Publish argus-ledger-native
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist-native
+
+      - name: Publish argus-ledger
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
 
   publish-crates:
     name: Publish to crates.io
