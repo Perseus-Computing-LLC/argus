@@ -1,6 +1,6 @@
 [package]
 name = "argus-ledger-native"
-version = "0.1.0-alpha.10"
+version = "0.1.0-alpha.11"
 edition = "2021"
 rust-version = "1.88"
 authors = ["Perseus Computing LLC <contact@perseuscomputing.com>"]
@@ -16,4 +16,4 @@ crate-type = ["cdylib"]
 [dependencies]
 argus-ledger = { path = "../.." }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc"] }
-pyo3 = { version = "0.30", features = ["extension-module"] }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }

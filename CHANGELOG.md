@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.11] - 2026-12-01
+
+### Added
+- **Prebuilt `argus-ledger-native` wheels on PyPI.** Release builds now ship `abi3-py311` wheels for Linux
+  `x86_64`, Linux `aarch64`, macOS `universal2`, and Windows `x86_64` alongside the pure-Python `argus-ledger`
+  wheel (installable via `pip install "argus-ledger[native]==0.1.0a11"`).
+- **`argus-verify` CLI enhancements.** Added `--verifying-key`, repeatable `--anchor`, and `LOCK_SH` read
+  coordination.
+
+### Security & Reliability Fixes
+- **Rust `FileLedger` durability & safety parity.** Ported naming-chain ancestor directory fsyncs, fd-based
+  `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` opens with `S_ISREG` checks, `0o700`/`0o600` creation modes,
+  post-`LOCK_EX` `(st_dev, st_ino)` re-verification, foreign non-ledger file refusal in `prepare_tail`, and
+  `NAME_MAX` sidecar clamping.
+- **`argus-verify` fail-closed defaults.** Removed hardcoded `/opt/data/runtime/argus/audit.jsonl` defaults from
+  the CLI and examples; fail closed (exit `2`) on empty `--anchor-file`, duplicate paths, symlinks/FIFOs, or
+  missing ledger path/env.
+- **Rotation, overflow, and reader-race fixes.** Invalidated Rust `SparseIndex` on file rotation/shrink,
+  rejected malformed tail timestamps and `u64::MAX` sequence/timestamp overflow, failed closed on non-Unix lock
+  helpers, closed Python `_PrefixReader` torn-tail races under `LOCK_SH`, enforced `O_NOFOLLOW` on reads/verify/
+  `load_key`, and aligned native PyO3 off-curve 32-byte `verifying_key` handling with pure Python.
+- **Packaging, security advisory, & CI.** Fixed hatchling wheel packaging to include both `argus_ledger` and
+  `argus` compatibility shims; updated `curve25519-dalek` `5.0.0 -> 5.1.0` (`RUSTSEC-2026-0620`); fixed
+  `RAGTriadBinding` integer basis-point payloads and `_monotonic_utc_iso` integer `divmod`; enabled collection
+  of all `review1_*.py` and `rv1110_*.py` regression suites in CI and release workflows.
+
 ## [0.1.0-alpha.10] - 2026-11-30
 
 ### Changed (two behaviour changes; details in `changes/area_input_validation.md`)
