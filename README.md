@@ -70,13 +70,13 @@ Try it without installing anything: [telarch.ai/argus](https://telarch.ai/argus)
 
 ## Measured
 
-Medians of five runs of [telarch-benchmarks](https://github.com/Perseus-Computing-LLC/telarch-benchmarks) v0.1.0-alpha.12, built against argus-ledger 0.1.0-alpha.8, with synthetic data on one EC2 m8azn.metal-12xl bare-metal server. Every run, its range and the command that reproduces it are on [telarch.ai/evidence](https://telarch.ai/evidence).
+Medians of five runs of [telarch-benchmarks](https://github.com/Perseus-Computing-LLC/telarch-benchmarks) v0.1.0-alpha.13, built against argus-ledger 0.1.0-alpha.11, with synthetic data on one EC2 m8azn.metal-12xl bare-metal server. Every run, its range and the command that reproduces it are on [telarch.ai/evidence](https://telarch.ai/evidence).
 
 | Measurement | Result |
 | --- | --- |
-| Appends per second, 1,000,000 events, `InMemoryLedger` (no file, no fsync) | 1,070,319 |
-| Events verified per second, full walk over events already parsed in memory | 2,506,211 |
-| Time to find an edit at event 500,000, events already parsed in memory | 196.9 ms |
+| Appends per second, 1,000,000 events, `InMemoryLedger` (no file, no fsync) | 1,089,249 |
+| Events verified per second, full walk over events already parsed in memory | 2,463,657 (lower than at v0.1.0-alpha.12; the run ranges overlap, so not established) |
+| Time to find an edit at event 500,000, events already parsed in memory | 195.4 ms |
 | A fully re-hashed history passes a check without an anchor | yes |
 | The same history is caught by the anchor | yes |
 
