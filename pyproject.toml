@@ -33,6 +33,12 @@ Homepage = "https://telarch.ai/argus"
 Documentation = "https://docs.rs/argus-ledger"
 Repository = "https://github.com/Perseus-Computing-LLC/argus"
 
+[project.scripts]
+# Claude Code hook (PreToolUse / PostToolUse / PostToolUseFailure) and a read-only MCP server.
+# See docs/claude-code.md.
+argus-hook = "argus_ledger.hook:main"
+argus-mcp = "argus_ledger.mcp_server:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/argus_ledger", "src/argus"]
 
