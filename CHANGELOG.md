@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`argus-hook`: Claude Code hooks.** A console script for Claude Code's `PreToolUse`, `PostToolUse` and
+  `PostToolUseFailure` hooks. It appends `tool_authorization` / `tool_execution` events in the shape the Hermes
+  plugin writes: tool name, argument names, a keyed argument digest, outcome, duration, session reference,
+  a `gateway_ref` pairing the two events of a call, and harness name and version. Argument values and tool output
+  are never stored. Fails open by default; `--fail-closed` blocks a tool call whose `PreToolUse` event cannot be
+  recorded. The digest key file is created atomically, so concurrent first-use hooks agree on one key.
+- **`argus-mcp`: read-only MCP server.** Two tools, `argus_verify` (whole chain, optional anchor, optional
+  `legacy_timestamps_before`) and `argus_tail` (last N events). It has no append tool.
+- `docs/claude-code.md`: settings and MCP registration, the failure policy, and the measured cost per call.
+
 ## [0.1.0-alpha.11] - 2026-12-01
 
 ### Added

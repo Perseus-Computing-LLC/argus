@@ -105,6 +105,9 @@ jobs:
           "$RUNNER_TEMP/smoke/bin/python" -m pip install --upgrade pip
           "$RUNNER_TEMP/smoke/bin/python" -m pip install dist/*.whl
           "$RUNNER_TEMP/smoke/bin/python" -c "import platform, argus, argus_ledger; assert set(argus.__all__) >= set(argus_ledger.__all__); assert argus.__version__ == argus_ledger.__version__; print(platform.system(), platform.machine(), 'argus_ledger', argus_ledger.__version__)"
+          # The console scripts the wheel installs: argus-hook (Claude Code hooks) and argus-mcp (read-only MCP).
+          "$RUNNER_TEMP/smoke/bin/argus-hook" --help > /dev/null
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | "$RUNNER_TEMP/smoke/bin/argus-mcp" --ledger "$RUNNER_TEMP/none.jsonl" | grep -q argus_tail
 
       - name: Run pytest
         run: |
