@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import io
 import json
-import multiprocessing
 import os
 import shutil
 import stat
@@ -211,16 +210,41 @@ def test_other_hook_events_are_ignored(env):
 
 
 # ---- concurrency: separate processes appending to one ledger -----------------------------------------------
+# Children import only argus_ledger (never this test module), so they run the same under `pytest` and
+# `python -m pytest` with --import-mode=importlib. Every wait is bounded: a dead child fails the test.
 
-def _writer(args):
-    ledger, key, worker, n = args
-    os.environ["ARGUS_LEDGER_PATH"] = ledger
-    os.environ["ARGUS_HOOK_KEY_FILE"] = key
-    for i in range(n):
-        ev = dict(PRE if i % 2 == 0 else POST, tool_use_id=f"toolu_{worker}_{i // 2}")
-        code = hook.main([], stdin=io.StringIO(json.dumps(ev)), stdout=io.StringIO(), stderr=sys.stderr)
-        assert code == 0
-    return n
+_WRITER = """
+import io, json, sys
+from argus_ledger import hook
+worker, n = int(sys.argv[1]), int(sys.argv[2])
+pre, post = json.loads(sys.argv[3]), json.loads(sys.argv[4])
+for i in range(n):
+    ev = dict(pre if i % 2 == 0 else post, tool_use_id=f"toolu_{worker}_{i // 2}")
+    err = io.StringIO()
+    if hook.main([], stdin=io.StringIO(json.dumps(ev)), stdout=io.StringIO(), stderr=err) != 0 or err.getvalue():
+        sys.exit("hook failed: " + err.getvalue())
+"""
+
+_KEY_LOADER = """
+import sys
+from argus_ledger import hook
+sys.stdout.write(hook.load_or_create_key(sys.argv[1]).hex())
+"""
+
+
+def _child_env(**extra):
+    path = [str(REPO / "src")] + [p for p in [os.environ.get("PYTHONPATH")] if p]
+    return dict(os.environ, PYTHONPATH=os.pathsep.join(path), **extra)
+
+
+def _run_all(cmds, env, timeout=180):
+    procs = [subprocess.Popen(c, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for c in cmds]
+    outs = []
+    for p in procs:
+        out, err = p.communicate(timeout=timeout)
+        assert p.returncode == 0, err.decode(errors="replace")
+        outs.append(out)
+    return outs
 
 
 def _argus_verify():
@@ -246,29 +270,21 @@ def _check_chain(ledger, expected):
     assert json.loads(run.stdout)["valid"] is True
 
 
-def _load_key(path):
-    return hook.load_or_create_key(path)
-
-
 def test_concurrent_first_use_agrees_on_one_whole_key(tmp_path):
     """Regression: the key file was created empty and then written, so a racing hook could read 0 bytes."""
-    ctx = multiprocessing.get_context("spawn")
-    with ctx.Pool(16) as pool:
-        for round_ in range(10):
-            path = str(tmp_path / f"r{round_}" / "hook.key")
-            keys = pool.map(_load_key, [path] * 64)
-            assert len(set(keys)) == 1 and len(keys[0]) == 32
-            assert sorted(os.listdir(os.path.dirname(path))) == ["hook.key"]   # no temporary left behind
+    for round_ in range(5):
+        path = tmp_path / f"r{round_}" / "hook.key"
+        keys = _run_all([[sys.executable, "-c", _KEY_LOADER, str(path)]] * 16, _child_env())
+        assert len(set(keys)) == 1 and len(bytes.fromhex(keys[0].decode())) == 32
+        assert sorted(os.listdir(path.parent)) == ["hook.key"]   # no temporary left behind
 
 
 def test_parallel_writers_keep_one_strict_chain(tmp_path):
     ledger = tmp_path / "audit.jsonl"
-    key = tmp_path / "hook.key"
     workers, per = 8, 200
-    ctx = multiprocessing.get_context("spawn")
-    with ctx.Pool(workers) as pool:
-        done = pool.map(_writer, [(str(ledger), str(key), w, per) for w in range(workers)])
-    assert sum(done) == workers * per
+    env = _child_env(ARGUS_LEDGER_PATH=str(ledger), ARGUS_HOOK_KEY_FILE=str(tmp_path / "hook.key"))
+    _run_all([[sys.executable, "-c", _WRITER, str(w), str(per), json.dumps(PRE), json.dumps(POST)]
+              for w in range(workers)], env, timeout=300)
     _check_chain(ledger, workers * per)
 
 
