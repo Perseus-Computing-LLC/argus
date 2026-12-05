@@ -13,6 +13,11 @@ publish = false
 name = "argus_ledger_native"
 crate-type = ["cdylib"]
 
+[features]
+default = []
+# Build the verifier against the system OpenSSL 3 libcrypto (see the `fips` feature of argus-ledger).
+fips = ["argus-ledger/fips"]
+
 [dependencies]
 argus-ledger = { path = "../.." }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc"] }

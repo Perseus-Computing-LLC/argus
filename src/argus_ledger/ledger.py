@@ -18,6 +18,7 @@ import uuid
 import warnings
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 from . import _native
+from . import fips as _fips
 from .hasher import (
     compute_event_hash,
     ed25519_public_key,
@@ -523,6 +524,7 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         require_signature: bool = False,
         use_ed25519: bool = False,
         verify_key: Optional[bytes] = None,
+        require_fips: Optional[bool] = None,
     ) -> None:
         """``signing_key``: when set, every event is signed, with HMAC-SHA256 under this secret or, with
         ``use_ed25519=True``, with Ed25519 under this 32-byte private seed; verification then fails for an
@@ -538,6 +540,13 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         a process that only reads or verifies never brings a ledger into existence. An existing file that
         group or others can access is made owner-only when the ledger is opened (best effort) and before
         each append (or the append is refused).
+
+        ``require_fips=True`` (or ``ARGUS_REQUIRE_FIPS=1`` when the argument is left at ``None``) refuses
+        to open, with :class:`argus_ledger.fips.FipsRequiredError`, unless this process's hashing and
+        signing run in an OpenSSL FIPS provider, and unless that provider offers Ed25519 when the ledger
+        uses it. Such a ledger verifies through the native extension only when the extension was built
+        against OpenSSL and reports the FIPS provider; otherwise it verifies in Python. See
+        :mod:`argus_ledger.fips`. Off by default, and nothing changes when it is off.
 
         ``ledger_path`` is a ``str``, ``bytes`` (decoded with ``os.fsdecode``) or ``os.PathLike``, and not
         empty. Keys are bytes; a ``str`` key is refused with ``TypeError``. ``append()`` writes only to a
@@ -559,6 +568,10 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         self._key = signing_key
         self._use_ed25519 = use_ed25519
         self._signed = signing_key is not None or verify_key is not None
+        self._require_fips = _fips.required(require_fips)
+        uses_ed25519 = use_ed25519 or verify_key is not None
+        if self._require_fips:
+            _fips.check(ed25519=uses_ed25519)
         # Derived once: verification then needs one signature check per event, not a key derivation.
         self._ed25519_public_key = (
             ed25519_public_key(signing_key) if use_ed25519 and signing_key is not None else verify_key
@@ -1077,7 +1090,10 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         # present, the Rust ChainVerifier produces the verdict. HMAC-signed ledgers stay here
         # because the Rust crate has no HMAC scheme; ARGUS_LEDGER_PURE_PYTHON=1 opts out.
         hmac_signed = self._key is not None and not self._use_ed25519
-        if _native.enabled() and not hmac_signed:
+        # A ledger that requires FIPS uses the extension only if the extension itself runs in the
+        # FIPS provider; a default build computes SHA-256 and Ed25519 in Rust, outside any provider.
+        native_ok = _native.enabled() and (not self._require_fips or _fips.native_allowed())
+        if native_ok and not hmac_signed:
             try:
                 return self._verify_chain_native(anchor, legacy_timestamps_before, now_ts)
             except LedgerCorruptionError as exc:

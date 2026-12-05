@@ -12,6 +12,7 @@ from argus_ledger import (
     AuditVerifier,
     ChainAnchor,
     ChainVerificationReport,
+    FipsRequiredError,
     FloatPayloadError,
     IdentifierError,
     IntegerRangeError,
@@ -43,6 +44,7 @@ from argus_ledger import (
 
 __all__ = [
     "__version__",
+    "FipsRequiredError",
     "FloatPayloadError",
     "IdentifierError",
     "IntegerRangeError",

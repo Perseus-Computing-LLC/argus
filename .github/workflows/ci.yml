@@ -112,3 +112,76 @@ jobs:
       - name: Run pytest
         run: |
           pytest tests -v
+
+  # The opt-in `fips` feature: SHA-256, Ed25519 and random bytes through the system OpenSSL 3.
+  # The runner is not in FIPS mode, so this checks the build, the dynamic linkage, agreement with
+  # the default build and the refusals; a host in FIPS mode is checked separately (docs/fips.md).
+  test-fips-feature:
+    name: fips feature (system OpenSSL 3)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, pinned 2026-10-25
+        with:
+          toolchain: 1.97.1
+          components: clippy
+
+      - name: Install OpenSSL 3 headers
+        run: |
+          sudo -S -p '' apt-get update
+          sudo -S -p '' apt-get install -y --no-install-recommends libssl-dev pkg-config
+          openssl version
+
+      - name: Clippy with the feature
+        run: |
+          cargo clippy --locked --features fips --all-targets --target-dir "$RUNNER_TEMP/target-fips" -- -D warnings
+          cargo clippy --locked --features fips --manifest-path bindings/python/Cargo.toml --all-targets -- -D warnings
+
+      - name: Rust tests with the feature
+        run: cargo test --locked --features fips --target-dir "$RUNNER_TEMP/target-fips"
+
+      # The system libcrypto, loaded at run time, not compiled in. On this runner OpenSSL's default
+      # provider answers, so --require-fips has to refuse.
+      - name: argus-verify links the system libcrypto and refuses --require-fips here
+        run: |
+          cargo build --locked --release --features fips --bin argus-verify --target-dir "$RUNNER_TEMP/target-fips"
+          BIN="$RUNNER_TEMP/target-fips/release/argus-verify"
+          readelf -d "$BIN" | grep -q 'NEEDED.*libcrypto\.so\.3'
+          if nm -D --defined-only "$BIN" | grep -q ' EVP_'; then echo "OpenSSL is compiled into the binary"; exit 1; fi
+          "$BIN" --crypto-info
+          "$BIN" --crypto-info | grep -q '"backend":"openssl"'
+          printf '' > "$RUNNER_TEMP/empty.jsonl"
+          set +e
+          "$BIN" --require-fips "$RUNNER_TEMP/empty.jsonl"; code=$?
+          set -e
+          test "$code" -eq 2
+
+      # The cross-language tests use the default build of the crate and of argus-verify; the
+      # python_native column and the native-verifier tests then run against the feature build of
+      # the extension.
+      - name: Build the default crate, and the extension with the feature
+        run: |
+          cargo build --locked
+          cargo build --locked --release
+          python -m pip install --upgrade pip
+          pip install pydantic cryptography pytest maturin
+          (cd bindings/python && maturin build --release --locked --features fips --compatibility linux --out "$RUNNER_TEMP/native-wheel-fips")
+          pip install "$RUNNER_TEMP"/native-wheel-fips/*.whl
+          python -c "import argus_ledger_native as n; r = n.crypto_backend(); print(r); assert r['backend'] == 'openssl'"
+          DIR=$(python -c "import argus_ledger_native, os; print(os.path.dirname(argus_ledger_native.__file__))")
+          SO=$(ls "$DIR"/*.so)
+          readelf -d "$SO" | grep -q 'NEEDED.*libcrypto\.so\.3'
+          if nm -D --defined-only "$SO" | grep -q ' EVP_'; then echo "OpenSSL is compiled into the extension"; exit 1; fi
+          if ls "$DIR"/../argus_ledger_native.libs 2>/dev/null; then echo "a library was copied into the wheel"; exit 1; fi
+
+      - name: Run pytest against the feature build
+        run: |
+          pytest tests -v

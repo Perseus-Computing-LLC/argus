@@ -1,0 +1,213 @@
+"""`require_fips` / `ARGUS_REQUIRE_FIPS`: an opt-in check that the ledger's cryptography runs in an
+OpenSSL FIPS provider (see `argus_ledger.fips`).
+
+These tests run on a machine that is not in FIPS mode, so the real state fails the check; what a
+FIPS-mode process reports is stood in for with mocks where a test needs the check to pass. The
+check against a real provider is a container run recorded with the release, not a unit test.
+"""
+
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from argus_ledger import AppendOnlyLedger, FipsRequiredError
+from argus_ledger import _native, fips
+
+ENV = fips.REQUIRE_FIPS_ENV
+
+
+def _fips_process(hashlib_mode: "int | None" = 1, cryptography_fips: "bool | None" = True):
+    """Patch what this process reports about itself."""
+    return mock.patch.multiple(
+        fips,
+        _hashlib_fips_mode=lambda: hashlib_mode,
+        _cryptography_fips=lambda: cryptography_fips,
+    )
+
+
+class RequireFipsTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="argus_fips_")
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop(ENV, None)
+        os.environ.pop("ARGUS_LEDGER_PURE_PYTHON", None)
+        self.path = os.path.join(self.dir, "ledger.jsonl")
+
+    # -- off by default -------------------------------------------------------------------------
+
+    def test_default_runs_no_check_and_changes_nothing(self):
+        with mock.patch.object(fips, "check", side_effect=AssertionError("check must not run")):
+            ledger = AppendOnlyLedger(self.path)
+            ledger.append("tool.exec", "worker", {"n": 1})
+            self.assertTrue(ledger.verify_chain().valid)
+        self.assertFalse(fips.required())
+
+    def test_env_values_that_turn_the_check_off_and_on(self):
+        for value in ("", "0", "false", "False", "no", "off", " 0 "):
+            os.environ[ENV] = value
+            self.assertFalse(fips.required(), value)
+        for value in ("1", "true", "yes", "on", "enabled", "2", "garbage"):
+            os.environ[ENV] = value
+            self.assertTrue(fips.required(), value)
+
+    def test_explicit_argument_wins_over_the_environment(self):
+        os.environ[ENV] = "1"
+        self.assertFalse(fips.required(False))
+        AppendOnlyLedger(self.path, require_fips=False)  # no error
+        os.environ[ENV] = "0"
+        self.assertTrue(fips.required(True))
+
+    # -- refusing on a process that is not in FIPS mode -----------------------------------------
+
+    def test_argument_refuses_when_hashlib_is_not_in_fips_mode(self):
+        with _fips_process(hashlib_mode=0):
+            with self.assertRaises(FipsRequiredError) as ctx:
+                AppendOnlyLedger(self.path, require_fips=True)
+        self.assertIn("hashlib does not report FIPS mode", str(ctx.exception))
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_environment_refuses_the_same_way(self):
+        os.environ[ENV] = "1"
+        with _fips_process(hashlib_mode=0):
+            with self.assertRaises(FipsRequiredError):
+                AppendOnlyLedger(self.path)
+
+    def test_unknown_hashlib_state_is_a_refusal(self):
+        with _fips_process(hashlib_mode=None):
+            with self.assertRaises(FipsRequiredError) as ctx:
+                AppendOnlyLedger(self.path, require_fips=True)
+        self.assertIn("unavailable", str(ctx.exception))
+
+    def test_cryptography_backend_outside_fips_mode_is_a_refusal(self):
+        with _fips_process(cryptography_fips=False):
+            with self.assertRaises(FipsRequiredError) as ctx:
+                AppendOnlyLedger(self.path, require_fips=True)
+        self.assertIn("cryptography", str(ctx.exception))
+
+    def test_missing_cryptography_is_a_refusal_only_for_ed25519(self):
+        with _fips_process(cryptography_fips=None):
+            AppendOnlyLedger(self.path, require_fips=True)
+            AppendOnlyLedger(self.path, signing_key=b"k" * 32, require_fips=True)
+            with self.assertRaises(FipsRequiredError):
+                AppendOnlyLedger(self.path, verify_key=b"\x42" * 32, require_fips=True)
+
+    def test_this_machine_reports_its_real_state(self):
+        report = fips.status()
+        self.assertEqual(
+            set(report), {"required", "hashlib_fips_mode", "cryptography_fips", "openssl_version", "ed25519_available",
+             "native"}
+        )
+        if report["hashlib_fips_mode"] != 1:
+            with self.assertRaises(FipsRequiredError):
+                AppendOnlyLedger(self.path, require_fips=True)
+
+    # -- a process that is in FIPS mode ---------------------------------------------------------
+
+    def test_passing_check_appends_and_verifies_in_python_without_a_fips_extension(self):
+        with _fips_process(), mock.patch.object(fips, "native_allowed", return_value=False):
+            ledger = AppendOnlyLedger(self.path, signing_key=b"k" * 32, require_fips=True)
+            ledger.append("tool.exec", "worker", {"n": 1})
+            unsigned = AppendOnlyLedger(os.path.join(self.dir, "u.jsonl"), require_fips=True)
+            unsigned.append("tool.exec", "worker", {"n": 1})
+            report = unsigned.verify_chain()
+        self.assertTrue(report.valid)
+        self.assertEqual(report.verifier, "python")
+
+    @unittest.skipUnless(_native.available(), "argus_ledger_native extension not built")
+    def test_extension_is_used_only_when_it_reports_the_fips_provider(self):
+        plain = AppendOnlyLedger(self.path)
+        plain.append("tool.exec", "worker", {"n": 1})
+        self.assertEqual(plain.verify_chain().verifier, "native")
+
+        active = dict(_native.crypto_backend(), backend="openssl", fips_provider_active=True)
+        inactive = dict(_native.crypto_backend(), fips_provider_active=False)
+        with _fips_process():
+            ledger = AppendOnlyLedger(self.path, require_fips=True)
+            with mock.patch.object(_native, "crypto_backend", return_value=inactive):
+                self.assertEqual(ledger.verify_chain().verifier, "python")
+            with mock.patch.object(_native, "crypto_backend", return_value=active):
+                report = ledger.verify_chain()
+        self.assertTrue(report.valid)
+        self.assertEqual(report.verifier, "native")
+
+    def test_provider_without_ed25519_is_reported_as_such(self):
+        """The RHEL 9 FIPS provider refuses Ed25519, and ``cryptography`` reports that as a
+        ``ValueError`` about the key. The requirement names the cause and writes nothing."""
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+
+        refuse = mock.Mock(side_effect=ValueError("An Ed25519 public key is 32 bytes long"))
+        with _fips_process(), mock.patch.object(ed25519.Ed25519PublicKey, "from_public_bytes", refuse):
+            self.assertIs(fips.ed25519_available(), False)
+            self.assertIs(fips.status()["ed25519_available"], False)
+            self.assertEqual(fips.failures(), [])
+            self.assertEqual(len(fips.failures(ed25519=True)), 1)
+            with self.assertRaises(FipsRequiredError) as ctx:
+                AppendOnlyLedger(self.path, signing_key=b"\x07" * 32, use_ed25519=True, require_fips=True)
+            self.assertIn("does not offer Ed25519", str(ctx.exception))
+            with self.assertRaises(FipsRequiredError):
+                AppendOnlyLedger(self.path, verify_key=b"\x42" * 32, require_fips=True)
+            self.assertFalse(os.path.exists(self.path))
+            # HMAC-signed and unsigned ledgers do not need the algorithm.
+            AppendOnlyLedger(self.path, signing_key=b"k" * 32, require_fips=True).append("tool.exec", "worker", {})
+        # Without require_fips the provider's own error is raised unchanged.
+        refuse_private = mock.Mock(side_effect=ValueError("An Ed25519 private key is 32 bytes long"))
+        with mock.patch.object(ed25519.Ed25519PrivateKey, "from_private_bytes", refuse_private):
+            with self.assertRaises(ValueError) as ctx:
+                AppendOnlyLedger(self.path, signing_key=b"\x07" * 32, use_ed25519=True)
+            self.assertNotIsInstance(ctx.exception, FipsRequiredError)
+
+    def test_the_known_answer_agrees_with_making_a_key(self):
+        """True where the provider offers Ed25519, False under a FIPS provider that refuses it;
+        either way it agrees with what happens when a key is made."""
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+
+        try:
+            ed25519.Ed25519PrivateKey.from_private_bytes(b"\x07" * 32).sign(b"")
+            offered = True
+        except Exception:
+            offered = False
+        self.assertIs(fips.ed25519_available(), offered)
+
+    @unittest.skipUnless(fips.ed25519_available(), "the active OpenSSL provider does not offer Ed25519")
+    def test_provider_with_ed25519_signs_and_verifies(self):
+        with _fips_process(), mock.patch.object(fips, "native_allowed", return_value=False):
+            ledger = AppendOnlyLedger(self.path, signing_key=b"\x07" * 32, use_ed25519=True, require_fips=True)
+            ledger.append("tool.exec", "worker", {"n": 1})
+            report = ledger.verify_chain()
+        self.assertTrue(report.valid)
+        self.assertEqual(report.verifier, "python")
+
+
+class NativeReportTest(unittest.TestCase):
+    @unittest.skipUnless(_native.available(), "argus_ledger_native extension not built")
+    def test_extension_reports_its_backend(self):
+        report = _native.crypto_backend()
+        self.assertIn(report["backend"], ("rustcrypto", "openssl"))
+        self.assertEqual(
+            set(report),
+            {"backend", "openssl_version", "fips_enabled", "sha256_provider", "ed25519_available",
+             "fips_provider_active"},
+        )
+        if report["backend"] == "rustcrypto":
+            self.assertIsNone(report["openssl_version"])
+            self.assertFalse(report["fips_provider_active"])
+        else:
+            self.assertTrue(report["openssl_version"].startswith("OpenSSL 3"))
+            self.assertEqual(report["fips_provider_active"], fips.native_allowed())
+
+    def test_extension_without_the_report_counts_as_not_fips(self):
+        class Old:
+            pass
+
+        with mock.patch.object(_native, "_ext", Old()):
+            report = _native.crypto_backend()
+        self.assertEqual(report["backend"], "rustcrypto")
+        self.assertFalse(report["fips_provider_active"])
+
+
+if __name__ == "__main__":
+    unittest.main()

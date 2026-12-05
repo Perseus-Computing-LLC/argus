@@ -144,8 +144,27 @@ fn crate_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Which cryptographic implementation this extension calls and what it reports: `backend`
+/// (`"rustcrypto"`, or `"openssl"` when built with the `fips` feature), `openssl_version`,
+/// `fips_enabled` (OpenSSL's default properties require FIPS), `sha256_provider`,
+/// `ed25519_available`, and `fips_provider_active` (the three together: an OpenSSL build, FIPS
+/// required, and the provider named `fips` answering for SHA-256).
+#[pyfunction]
+fn crypto_backend(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let info = argus_ledger::backend::info();
+    let out = PyDict::new(py);
+    out.set_item("backend", info.name)?;
+    out.set_item("openssl_version", info.openssl_version.as_deref())?;
+    out.set_item("fips_enabled", info.fips_enabled)?;
+    out.set_item("sha256_provider", info.sha256_provider.as_deref())?;
+    out.set_item("ed25519_available", info.ed25519_available)?;
+    out.set_item("fips_provider_active", info.fips_provider_active())?;
+    Ok(out)
+}
+
 #[pymodule]
 fn argus_ledger_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(crypto_backend, m)?)?;
     m.add_function(wrap_pyfunction!(verify_lines, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_json_line, m)?)?;
     m.add_function(wrap_pyfunction!(crate_version, m)?)?;

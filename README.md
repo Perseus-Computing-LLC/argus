@@ -116,6 +116,7 @@ Report a vulnerability to contact@perseuscomputing.com with `[SECURITY]` in the 
 - [telarch.ai/chatgpt](https://telarch.ai/chatgpt): Telarch as an app for ChatGPT and a plugin for Codex
 - [Documentation (docs.rs)](https://docs.rs/argus-ledger)
 - [Using Argus with Claude Code](docs/claude-code.md): hooks that record every tool call, and a read-only MCP server
+- [Running against an OpenSSL FIPS provider](docs/fips.md): the opt-in `fips` build and `require_fips`, and what they do not cover
 - [Changelog](CHANGELOG.md)
 
 ## License

@@ -13,8 +13,18 @@ readme = "README.md"
 keywords = ["ai", "agents", "cognitive", "telarch"]
 categories = ["development-tools"]
 
+[features]
+default = []
+# Opt-in. SHA-256, Ed25519 and random bytes become calls into the system OpenSSL 3 libcrypto,
+# linked dynamically (never the `vendored` feature of the openssl crate), so the provider the host
+# has made the default does the work: on a host in FIPS mode, its OpenSSL FIPS provider. Needs
+# OpenSSL 3 headers at build time. Without this feature nothing here links OpenSSL.
+fips = ["dep:openssl", "dep:openssl-sys"]
+
 [dependencies]
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc"] }
+openssl = { version = "0.10.81", optional = true }
+openssl-sys = { version = "0.9.117", optional = true }
 getrandom = "0.4"
 # float_roundtrip: parse floats correctly rounded, so a payload written by the Python library
 # (repr: shortest round-trip) re-serializes to the same bytes and the event hash reproduces.

@@ -54,12 +54,15 @@
 //! assert_eq!(report.head_hash, ev2.event_hash);
 //! ```
 
-use sha2::{Digest, Sha256};
 use std::borrow::Borrow;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod backend;
 pub mod file_ledger;
+
+use backend::Sha256;
+pub use backend::{BackendError, CryptoBackendInfo};
 pub use file_ledger::{FileLedger, RecordLines};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -375,10 +378,23 @@ pub trait AuditVerifier: Send + Sync {
     ) -> Result<ChainVerificationReport, LedgerError>;
 }
 
-/// SHA-256 (FIPS 180-4) as lowercase hex, via RustCrypto `sha2`, which `ed25519-dalek` already
-/// links: streaming, no copy of the input, SHA-NI/ARMv8 accelerated where available.
+/// SHA-256 (FIPS 180-4) as lowercase hex. The default build computes it with RustCrypto `sha2`
+/// (streaming, no copy of the input, SHA-NI/ARMv8 accelerated where available); the `fips`
+/// build asks the system OpenSSL for it (see [`backend`]).
 pub fn sha256_hex(input: &[u8]) -> String {
-    hex_string(digest_hex(&Sha256::digest(input).into()))
+    let mut hasher = Sha256::new();
+    hasher.update(input);
+    hex_string(digest_hex(&hasher.finalize()))
+}
+
+/// Which cryptographic implementation this build calls: `"rustcrypto"` or, with the `fips`
+/// feature, `"openssl"`. [`backend::info`] has the detail.
+pub fn crypto_backend() -> &'static str {
+    if cfg!(feature = "fips") {
+        "openssl"
+    } else {
+        "rustcrypto"
+    }
 }
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -411,19 +427,45 @@ fn hex_string(hex: [u8; 64]) -> String {
 const SIGNATURE_DOMAIN: &[u8] = b"argus.event.sig.v1\0";
 
 /// Sign an event hash using Ed25519 asymmetric cryptography.
+///
+/// # Panics
+///
+/// Only in a `fips` build, when the active OpenSSL provider refuses Ed25519; use
+/// [`try_sign_event_hash`] to get that as an error. The default build never panics here.
 pub fn sign_event_hash_ed25519(event_hash: &str, private_key_bytes: &[u8; 32]) -> String {
     let signing_key = ed25519_dalek::SigningKey::from_bytes(private_key_bytes);
     sign_event_hash(&signing_key, event_hash)
 }
 
 /// Sign an event hash with an existing Ed25519 signing key.
+///
+/// # Panics
+///
+/// Only in a `fips` build, when the active OpenSSL provider refuses Ed25519; use
+/// [`try_sign_event_hash`] to get that as an error. The default build never panics here.
 pub fn sign_event_hash(signing_key: &ed25519_dalek::SigningKey, event_hash: &str) -> String {
-    use ed25519_dalek::Signer;
-    let signature = signing_key.sign(&[SIGNATURE_DOMAIN, event_hash.as_bytes()].concat());
+    try_sign_event_hash(signing_key, event_hash)
+        .unwrap_or_else(|error| panic!("cannot sign the event hash: {error}"))
+}
+
+/// Sign an event hash with an existing Ed25519 signing key, reporting a backend that cannot.
+///
+/// The default build signs with `ed25519-dalek` and always returns `Ok`. A `fips` build asks
+/// OpenSSL, and returns [`LedgerError::InvalidSignature`] when the active provider does not
+/// offer Ed25519 (a FIPS provider that has not approved it); nothing else signs in its place.
+/// The ledgers' `append` goes through this function, so an append that cannot be signed fails
+/// and records nothing.
+pub fn try_sign_event_hash(
+    signing_key: &ed25519_dalek::SigningKey,
+    event_hash: &str,
+) -> Result<String, LedgerError> {
+    let message = [SIGNATURE_DOMAIN, event_hash.as_bytes()].concat();
+    let signature = backend::ed25519_sign(signing_key, &message)
+        .map_err(|error| LedgerError::InvalidSignature(format!("Ed25519 signing is {error}")))?;
     let mut encoded = String::with_capacity(8 + 2 * ed25519_dalek::SIGNATURE_LENGTH);
     encoded.push_str("ed25519:");
-    encoded.push_str(&hex_lower(&signature.to_bytes()));
-    encoded
+    encoded.push_str(&hex_lower(&signature));
+    Ok(encoded)
 }
 
 /// Verify an event-hash signature. Only the lowercase-hex `ed25519:` encoding is accepted, and
@@ -447,23 +489,31 @@ pub fn verify_event_signature_ed25519(
     public_key_bytes: &[u8; 32],
     hash_version: u8,
 ) -> bool {
-    use ed25519_dalek::{Signature, VerifyingKey};
+    try_verify_event_signature_ed25519(event_hash, signature_hex, public_key_bytes, hash_version)
+        .unwrap_or(false)
+}
+
+/// [`verify_event_signature_ed25519`], telling a signature that does not verify (`Ok(false)`)
+/// apart from a backend that cannot check one (`Err`). The default build never returns `Err`.
+/// A `fips` build returns it when the active OpenSSL provider does not offer Ed25519; the
+/// signature is then unchecked, and callers must treat it as not verified.
+pub fn try_verify_event_signature_ed25519(
+    event_hash: &str,
+    signature_hex: &str,
+    public_key_bytes: &[u8; 32],
+    hash_version: u8,
+) -> Result<bool, BackendError> {
     let Some(sig_bytes) = signature_hex
         .strip_prefix("ed25519:")
         .and_then(decode_lower_hex::<64>)
     else {
-        return false;
-    };
-    let Ok(verifying_key) = VerifyingKey::from_bytes(public_key_bytes) else {
-        return false;
+        return Ok(false);
     };
     let message = match hash_version {
         1 => event_hash.as_bytes().to_vec(),
         _ => [SIGNATURE_DOMAIN, event_hash.as_bytes()].concat(),
     };
-    verifying_key
-        .verify_strict(&message, &Signature::from_bytes(&sig_bytes))
-        .is_ok()
+    backend::ed25519_verify(public_key_bytes, &message, &sig_bytes)
 }
 
 /// Decode exactly `N` bytes of lowercase hex. Uppercase digits, signs, and every other byte are
@@ -496,9 +546,10 @@ pub fn compute_payload_digest(payload: &str) -> String {
 }
 
 fn payload_digest_hex(payload: &str) -> [u8; 64] {
-    let mut hasher = Sha256::new_with_prefix(PAYLOAD_HASH_DOMAIN);
-    hasher.update(payload);
-    digest_hex(&hasher.finalize().into())
+    let mut hasher = Sha256::new();
+    hasher.update(PAYLOAD_HASH_DOMAIN);
+    hasher.update(payload.as_bytes());
+    digest_hex(&hasher.finalize())
 }
 
 /// Compute the SHA-256 event hash over an injective encoding: a domain tag, the big-endian
@@ -550,8 +601,9 @@ fn event_hash_hex(
     prev_hash: &str,
     digest: &[u8],
 ) -> [u8; 64] {
-    let mut hasher = Sha256::new_with_prefix(EVENT_HASH_DOMAIN);
-    hasher.update(sequence.to_be_bytes());
+    let mut hasher = Sha256::new();
+    hasher.update(EVENT_HASH_DOMAIN);
+    hasher.update(&sequence.to_be_bytes());
     let fields = [
         event_id.as_bytes(),
         timestamp.as_bytes(),
@@ -561,10 +613,10 @@ fn event_hash_hex(
         digest,
     ];
     for field in fields {
-        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(&(field.len() as u64).to_be_bytes());
         hasher.update(field);
     }
-    digest_hex(&hasher.finalize().into())
+    digest_hex(&hasher.finalize())
 }
 
 /// Largest `payload` accepted by `append`, bounding per-event memory and hashing work.
@@ -1114,7 +1166,7 @@ pub struct InMemoryLedger {
 impl Default for InMemoryLedger {
     fn default() -> Self {
         let mut id = [0u8; 16];
-        getrandom::fill(&mut id).expect("OS RNG unavailable; cannot derive a ledger identity");
+        backend::fill_random(&mut id).expect("RNG unavailable; cannot derive a ledger identity");
         let ledger_id = hex_lower(&id);
         Self {
             events: Arc::default(),
@@ -1198,7 +1250,8 @@ impl AuditLedgerWriter for InMemoryLedger {
         let signature = self
             .signing_key
             .as_deref()
-            .map(|key| sign_event_hash(key, &event_hash));
+            .map(|key| try_sign_event_hash(key, &event_hash))
+            .transpose()?;
 
         let event = Arc::new(AuditEvent {
             sequence,
@@ -1418,16 +1471,25 @@ impl<'a> ChainVerifier<'a> {
             self.first_legacy_regression.get_or_insert(seq);
         }
         if let Some(key) = &self.policy.verifying_key {
-            let signed = event.signature.as_deref().is_some_and(|signature| {
-                verify_event_signature_ed25519(
+            let signed = match event.signature.as_deref() {
+                None => Ok(false),
+                Some(signature) => try_verify_event_signature_ed25519(
                     &event.event_hash,
                     signature,
                     key.as_bytes(),
                     event.hash_version,
-                )
-            });
-            if !signed {
-                let detail = format!("missing or invalid signature at sequence {seq}");
+                ),
+            };
+            let detail = match signed {
+                Ok(true) => None,
+                Ok(false) => Some(format!("missing or invalid signature at sequence {seq}")),
+                // The signature could not be checked at all. That is a failure of this
+                // sequence, never a pass: the detail says why so it is not read as forgery.
+                Err(error) => Some(format!(
+                    "signature at sequence {seq} was not checked: Ed25519 is {error}"
+                )),
+            };
+            if let Some(detail) = detail {
                 return Some(self.report(seq, LedgerError::InvalidSignature(detail)));
             }
         }
@@ -1524,9 +1586,10 @@ fn legacy_v1_event_hash(event: &AuditEvent) -> String {
         event.actor,
         event.prev_hash
     );
-    let mut hasher = Sha256::new_with_prefix(header.as_bytes());
+    let mut hasher = Sha256::new();
+    hasher.update(header.as_bytes());
     hasher.update(event.payload.as_bytes());
-    hex_string(digest_hex(&hasher.finalize().into()))
+    hex_string(digest_hex(&hasher.finalize()))
 }
 
 #[cfg(test)]

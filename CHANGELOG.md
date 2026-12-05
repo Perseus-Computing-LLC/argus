@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Opt-in `fips` Cargo feature and `require_fips`.** With `--features fips` the crate, `argus-verify` and
+  `argus_ledger_native` do SHA-256, Ed25519 and random bytes through the system OpenSSL 3 `libcrypto`,
+  linked dynamically (never vendored), so on a host in FIPS mode the host's FIPS provider does the work.
+  `argus-verify --crypto-info` prints which implementation and provider answer; `argus-verify --require-fips`,
+  `AppendOnlyLedger(..., require_fips=True)` and `ARGUS_REQUIRE_FIPS=1` refuse to run unless a FIPS provider
+  is answering. Where the provider does not offer Ed25519, signing and verifying fail; nothing else signs or
+  verifies in its place. The default build is unchanged and links no OpenSSL. Argus is not a validated
+  module; [docs/fips.md](docs/fips.md) says what is and is not covered.
 - **`argus-hook`: Claude Code hooks.** A console script for Claude Code's `PreToolUse`, `PostToolUse` and
   `PostToolUseFailure` hooks. It appends `tool_authorization` / `tool_execution` events in the shape the Hermes
   plugin writes: tool name, argument names, a keyed argument digest, outcome, duration, session reference,

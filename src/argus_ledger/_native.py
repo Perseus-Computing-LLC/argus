@@ -53,3 +53,24 @@ def crate_version() -> str:
     if _ext is None:
         raise RuntimeError("argus_ledger_native is not installed")
     return _ext.crate_version()
+
+
+def crypto_backend() -> Dict[str, Any]:
+    """Which cryptographic implementation the extension calls and what it reports.
+
+    Keys: ``backend`` (``"rustcrypto"``, or ``"openssl"`` for a build with the ``fips`` feature),
+    ``openssl_version``, ``fips_enabled``, ``sha256_provider``, ``ed25519_available`` and
+    ``fips_provider_active``. An extension from before this report existed never called OpenSSL."""
+    if _ext is None:
+        raise RuntimeError("argus_ledger_native is not installed")
+    report = getattr(_ext, "crypto_backend", None)
+    if report is None:
+        return {
+            "backend": "rustcrypto",
+            "openssl_version": None,
+            "fips_enabled": False,
+            "sha256_provider": None,
+            "ed25519_available": True,
+            "fips_provider_active": False,
+        }
+    return dict(report())

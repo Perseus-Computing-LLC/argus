@@ -44,13 +44,18 @@ OPTIONS:
                             applies from SEQ onwards. For ledgers written before that rule.
     --benchmark, -b         Run 5 iterations (open, parse and verify) and report the median
     --json                  Output results in structured machine-readable JSON
+    --crypto-info           Print, as JSON, which cryptographic implementation this binary calls
+                            and what it reports (backend, OpenSSL version, provider), then exit
+    --require-fips          Refuse to run (exit 2) unless this binary was built with the `fips`
+                            feature and the system OpenSSL's FIPS provider is the one that
+                            answers. Setting ARGUS_REQUIRE_FIPS=1 does the same.
     --help, -h              Print this help text
     --version, -v           Print version information
 
 EXIT CODES:
     0    Chain is cryptographically valid and all invariants hold
     1    Integrity violation (malformed record, broken hash, link, sequence, timestamp, signature or anchor)
-    2    Usage error or file not found
+    2    Usage error, file not found, or --require-fips not satisfied
 "#,
         env!("CARGO_PKG_VERSION")
     );
@@ -380,6 +385,29 @@ fn exit_usage(json_mode: bool, detail: &str) -> ! {
     std::process::exit(2);
 }
 
+fn crypto_info_json() -> serde_json::Value {
+    let info = argus_ledger::backend::info();
+    serde_json::json!({
+        "backend": info.name,
+        "openssl_version": info.openssl_version,
+        "fips_enabled": info.fips_enabled,
+        "sha256_provider": info.sha256_provider,
+        "ed25519_available": info.ed25519_available,
+        "fips_provider_active": info.fips_provider_active(),
+    })
+}
+
+/// `ARGUS_REQUIRE_FIPS` asks for the check when it is set to anything but an empty string, `0`,
+/// `false`, `no` or `off` (any case). An unrecognised value therefore turns the check on.
+fn require_fips_from_env() -> bool {
+    std::env::var("ARGUS_REQUIRE_FIPS").is_ok_and(|value| {
+        !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "no" | "off"
+        )
+    })
+}
+
 fn load_anchor_file(file_path: &Path) -> Result<Vec<ChainAnchor>, String> {
     let mut file =
         open_regular_readonly(file_path).map_err(|(_, msg)| format!("anchor file error: {msg}"))?;
@@ -436,6 +464,7 @@ fn main() {
     let mut anchor_file_paths: Vec<PathBuf> = Vec::new();
     let mut verifying_key_path: Option<PathBuf> = None;
     let mut legacy_timestamps_before: Option<u64> = None;
+    let mut require_fips = require_fips_from_env();
 
     let mut i = 1;
     while i < args.len() {
@@ -450,6 +479,13 @@ fn main() {
             }
             "--json" => {
                 json_mode = true;
+            }
+            "--crypto-info" => {
+                println!("{}", crypto_info_json());
+                std::process::exit(0);
+            }
+            "--require-fips" => {
+                require_fips = true;
             }
             "--benchmark" | "-b" => {
                 benchmark_mode = true;
@@ -528,6 +564,26 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    if require_fips {
+        let info = argus_ledger::backend::info();
+        if !info.fips_provider_active() {
+            let detail = if info.name == "openssl" {
+                format!(
+                    "FIPS is required, but the OpenSSL FIPS provider is not the one answering \
+                     ({}; default properties require FIPS: {}; SHA-256 provider: {})",
+                    info.openssl_version.as_deref().unwrap_or("unknown OpenSSL"),
+                    info.fips_enabled,
+                    info.sha256_provider.as_deref().unwrap_or("none"),
+                )
+            } else {
+                "FIPS is required, but this argus-verify was built without the `fips` feature \
+                 and does not call OpenSSL"
+                    .to_string()
+            };
+            exit_usage(json_mode, &detail);
+        }
     }
 
     let path = ledger_path
