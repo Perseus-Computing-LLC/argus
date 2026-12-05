@@ -461,3 +461,78 @@ fn symlink_ledger_path_refused_with_exit_2() {
     assert_eq!(code, 2, "symlink must be refused with exit 2: {json}");
     assert_eq!(json["valid"], false);
 }
+
+/// Runs `argus-verify` with `ARGUS_REQUIRE_FIPS` set to `value` (unset when `None`) and returns
+/// the exit code, stdout and stderr.
+fn run_with_requirement(
+    value: Option<&std::ffi::OsStr>,
+    args: &[&str],
+) -> (Option<i32>, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_argus-verify"));
+    command.args(args).env_remove("ARGUS_REQUIRE_FIPS");
+    if let Some(value) = value {
+        command.env("ARGUS_REQUIRE_FIPS", value);
+    }
+    let out = command.output().expect("spawn argus-verify");
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// The exit code a met or unmet requirement gives here: 0 only where the report itself says the
+/// FIPS provider answers, so the tests below hold on a FIPS host as well as on an ordinary one.
+fn exit_under_requirement() -> i32 {
+    let (code, stdout, _) = run_with_requirement(None, &["--crypto-info"]);
+    assert_eq!(code, Some(0), "--crypto-info alone reports and exits 0");
+    let report: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    if report["fips_provider_active"] == true {
+        0
+    } else {
+        2
+    }
+}
+
+#[test]
+fn crypto_info_does_not_exit_before_the_requirement_is_evaluated() {
+    let want = exit_under_requirement();
+    for args in [
+        &["--require-fips", "--crypto-info"],
+        &["--crypto-info", "--require-fips"],
+    ] {
+        let (code, stdout, stderr) = run_with_requirement(None, args);
+        assert_eq!(code, Some(want), "{args:?}: {stderr}");
+        // The report is still printed, so the reason for a refusal can be read from it.
+        let report: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert!(report["backend"].is_string(), "{stdout}");
+        if want == 2 {
+            assert!(stderr.contains("FIPS is required"), "{stderr}");
+        }
+    }
+    let (code, _, stderr) =
+        run_with_requirement(Some(std::ffi::OsStr::new("1")), &["--crypto-info"]);
+    assert_eq!(code, Some(want), "{stderr}");
+    // Control: the values that mean "off" leave --crypto-info at exit 0.
+    for off in ["", "0", "false", "No", "OFF"] {
+        let (code, _, stderr) =
+            run_with_requirement(Some(std::ffi::OsStr::new(off)), &["--crypto-info"]);
+        assert_eq!(code, Some(0), "{off:?}: {stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_requirement_value_that_is_not_utf8_turns_the_check_on() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let want = exit_under_requirement();
+    let path = scratch("cli_require_fips_bytes");
+    two_good_events(&path);
+    let value = std::ffi::OsStr::from_bytes(&[0xff, 0xfe]);
+    let (code, _, stderr) = run_with_requirement(Some(value), &["--json", path.to_str().unwrap()]);
+    assert_eq!(code, Some(want), "{stderr}");
+    // Control: without the variable the same ledger verifies.
+    let (code, _, stderr) = run_with_requirement(None, &["--json", path.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stderr}");
+}
