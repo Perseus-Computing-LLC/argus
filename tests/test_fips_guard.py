@@ -98,12 +98,67 @@ class RequireFipsTest(unittest.TestCase):
     def test_this_machine_reports_its_real_state(self):
         report = fips.status()
         self.assertEqual(
-            set(report), {"required", "hashlib_fips_mode", "cryptography_fips", "openssl_version", "ed25519_available",
-             "native"}
+            set(report),
+            {"required", "hashlib_fips_mode", "sha256_answers", "cryptography_fips", "openssl_version",
+             "ed25519_available", "native"},
         )
         if report["hashlib_fips_mode"] != 1:
             with self.assertRaises(FipsRequiredError):
                 AppendOnlyLedger(self.path, require_fips=True)
+
+    def test_the_probes_read_the_process_and_not_a_constant(self):
+        """Nothing is patched here. The probes are compared with the sources they are meant to
+        read, so a probe that always answered "FIPS" fails on a machine that is not in FIPS mode,
+        and one that always answered "not FIPS" fails on a machine that is."""
+        import _hashlib
+
+        real_mode = int(_hashlib.get_fips_mode())
+        self.assertEqual(fips._hashlib_fips_mode(), real_mode)
+        from cryptography.hazmat.backends.openssl.backend import backend
+
+        self.assertEqual(fips._cryptography_fips(), bool(backend._fips_enabled))
+        reasons = fips.failures()
+        if real_mode != 1:
+            self.assertTrue(any("hashlib does not report FIPS mode" in reason for reason in reasons), reasons)
+            with self.assertRaises(FipsRequiredError):
+                fips.check()
+            with self.assertRaises(FipsRequiredError):
+                AppendOnlyLedger(self.path, require_fips=True)
+            self.assertFalse(os.path.exists(self.path))
+        else:
+            self.assertFalse(any("hashlib" in reason for reason in reasons), reasons)
+
+    def test_fips_flag_without_a_provider_that_computes_sha256_is_a_refusal(self):
+        """OpenSSL's default properties can say ``fips=yes`` while no loaded provider satisfies
+        them. Both flags then read "FIPS" and every digest fails; the ledger must not open."""
+
+        def refused(*_args, **_kwargs):
+            raise ValueError("[digital envelope routines] unsupported")
+
+        import _hashlib
+
+        with _fips_process(), mock.patch("hashlib.sha256", refused), mock.patch.object(
+            _hashlib, "openssl_sha256", refused
+        ):
+            reasons = fips.failures()
+            self.assertEqual(len(reasons), 1, reasons)
+            self.assertIn("no loaded OpenSSL provider computes SHA-256", reasons[0])
+            self.assertFalse(fips.status()["sha256_answers"])
+            with self.assertRaises(FipsRequiredError):
+                AppendOnlyLedger(self.path, require_fips=True)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_sha256_that_is_not_openssls_is_a_refusal(self):
+        import hashlib
+
+        with _fips_process(), mock.patch("hashlib.sha256", lambda data=b"": hashlib.new("sha256", data)):
+            reasons = fips.failures()
+        self.assertEqual(len(reasons), 1, reasons)
+        self.assertIn("not OpenSSL's", reasons[0])
+
+    def test_sha256_answers_on_this_machine(self):
+        self.assertIsNone(fips._sha256_problem())
+        self.assertTrue(fips.status()["sha256_answers"])
 
     # -- a process that is in FIPS mode ---------------------------------------------------------
 

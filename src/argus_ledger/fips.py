@@ -11,6 +11,8 @@ What is checked:
 
 * ``hashlib`` (SHA-256 for the hash chain, and HMAC-SHA256 signatures through ``hmac``) reports
   FIPS mode: ``_hashlib.get_fips_mode() == 1``.
+* ``hashlib.sha256`` is OpenSSL's and gives the published digest for a known input. The flag
+  above is a property query, and it can be set while no loaded provider satisfies it.
 * When the ``cryptography`` package is importable (it does the Ed25519 signatures), its OpenSSL
   backend reports FIPS mode too. A ``cryptography`` wheel from PyPI carries its own copy of
   OpenSSL with no FIPS provider and fails this check; the package has to be built against the
@@ -18,8 +20,14 @@ What is checked:
 * The ``argus_ledger_native`` extension is used for verification only when it was built with its
   ``fips`` feature and reports the FIPS provider answering; otherwise verification runs in Python.
 
-A pass means the calls reach a FIPS provider. It says nothing about whether that provider's
-certificate covers the machine it runs on, and it does not make this package a validated module.
+A pass means OpenSSL's default properties require FIPS and SHA-256 computes under them. Python
+has no way to ask OpenSSL which provider answered; the extension built with ``fips`` reports the
+provider's name (``status()["native"]``), and so does ``argus-verify --crypto-info``. A pass says
+nothing about whether that provider's certificate covers the machine it runs on, and it does not
+make this package a validated module.
+
+The requirement is checked where a ledger is opened. The functions this package exports for
+hashing, signing and verifying on their own do not read ``ARGUS_REQUIRE_FIPS``.
 """
 
 from __future__ import annotations
@@ -59,6 +67,34 @@ def _hashlib_fips_mode() -> Optional[int]:
         return int(get())
     except Exception:  # an OpenSSL error while reading the property: treat as unknown
         return None
+
+
+# SHA-256("abc"), FIPS 180-4 appendix B.1.
+_SHA256_ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+
+def _sha256_problem() -> Optional[str]:
+    """None when ``hashlib.sha256`` is OpenSSL's and gives the published digest for a known
+    input; otherwise what is wrong.
+
+    The FIPS-mode flag is OpenSSL's default property query (``fips=yes``). It can be set while
+    no loaded provider satisfies it, and then every digest fails. Computing one here turns that
+    state into a refusal at open instead of an error at the first append."""
+    import hashlib
+
+    try:
+        import _hashlib
+    except ImportError:
+        return "hashlib has no OpenSSL behind it (_hashlib is missing)"
+    if hashlib.sha256 is not getattr(_hashlib, "openssl_sha256", None):
+        return "hashlib.sha256 is Python's built-in implementation, not OpenSSL's"
+    try:
+        digest = hashlib.sha256(b"abc").hexdigest()
+    except Exception as exc:
+        return f"no loaded OpenSSL provider computes SHA-256 under the default properties ({exc})"
+    if digest != _SHA256_ABC:
+        return "OpenSSL returned a wrong SHA-256 digest for a known input"
+    return None
 
 
 def _cryptography_fips() -> Optional[bool]:
@@ -108,13 +144,16 @@ def _openssl_version() -> Optional[str]:
 def status() -> Dict[str, Any]:
     """What this process reports, without judging it.
 
-    ``hashlib_fips_mode``: 1, 0, or None when ``_hashlib`` cannot say. ``cryptography_fips``:
+    ``hashlib_fips_mode``: 1, 0, or None when ``_hashlib`` cannot say. ``sha256_answers``: whether
+    ``hashlib.sha256`` is OpenSSL's and gives the published digest for a known input.
+    ``cryptography_fips``:
     True, False, or None when ``cryptography`` is not installed. ``ed25519_available``: see
     :func:`ed25519_available`. ``native``: the extension's own
     report (see ``argus_ledger_native.crypto_backend``), or None when it is not installed."""
     return {
         "required": required(),
         "hashlib_fips_mode": _hashlib_fips_mode(),
+        "sha256_answers": _sha256_problem() is None,
         "cryptography_fips": _cryptography_fips(),
         "openssl_version": _openssl_version(),
         "ed25519_available": ed25519_available(),
@@ -136,6 +175,10 @@ def failures(*, ed25519: bool = False) -> List[str]:
             "hashlib does not report FIPS mode (_hashlib.get_fips_mode() is "
             f"{'unavailable' if mode is None else mode}, expected 1)"
         )
+    else:
+        problem = _sha256_problem()
+        if problem is not None:
+            reasons.append(problem)
     crypto = _cryptography_fips()
     if crypto is False:
         reasons.append(

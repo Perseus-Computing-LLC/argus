@@ -165,6 +165,10 @@ mod imp {
             .is_ok())
     }
 
+    pub fn self_check() -> Result<(), BackendError> {
+        Ok(())
+    }
+
     pub fn info() -> CryptoBackendInfo {
         CryptoBackendInfo {
             name: "rustcrypto",
@@ -192,6 +196,9 @@ mod imp {
     pub struct Sha256(Hasher);
 
     impl Sha256 {
+        /// Panics when no loaded provider offers SHA-256 under OpenSSL's default properties (for
+        /// example `fips=yes` with the FIPS provider not loaded). Callers that take outside
+        /// input run [`super::self_check`] first and report that as an error.
         pub fn new() -> Self {
             Self(
                 Hasher::new(MessageDigest::sha256())
@@ -319,6 +326,34 @@ mod imp {
         }
     }
 
+    /// SHA-256("abc"), FIPS 180-4 appendix B.1.
+    const SHA256_ABC: [u8; 32] = [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22,
+        0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00,
+        0x15, 0xad,
+    ];
+
+    pub fn self_check() -> Result<(), BackendError> {
+        openssl_sys::init();
+        let mut hasher = Hasher::new(MessageDigest::sha256()).map_err(|e| {
+            BackendError::Unavailable(format!(
+                "no loaded OpenSSL provider offers SHA-256 under the default properties: {e}"
+            ))
+        })?;
+        hasher
+            .update(b"abc")
+            .map_err(|e| BackendError::Failed(e.to_string()))?;
+        let digest = hasher
+            .finish()
+            .map_err(|e| BackendError::Failed(e.to_string()))?;
+        if digest[..] != SHA256_ABC {
+            return Err(BackendError::Failed(
+                "OpenSSL returned a wrong SHA-256 digest for a known input".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn info() -> CryptoBackendInfo {
         openssl_sys::init();
         // SAFETY: a null library context selects the default one; the call only reads it.
@@ -336,6 +371,15 @@ mod imp {
 }
 
 pub(crate) use imp::{ed25519_sign, ed25519_verify, fill_random, Sha256};
+
+/// Whether the backend can hash at all. Always `Ok` in the default build. In the `fips` build
+/// it computes one SHA-256 known answer through OpenSSL and returns an error when no loaded
+/// provider offers SHA-256 under the default properties, or when the answer is wrong. Hashing
+/// itself is infallible in this crate's API and panics in that state, so `argus-verify` and the
+/// Python extension call this before they read a ledger.
+pub fn self_check() -> Result<(), BackendError> {
+    imp::self_check()
+}
 
 /// Which implementation this build calls and what the linked library reports. In the `fips`
 /// build this queries OpenSSL each time it is called.
@@ -535,6 +579,42 @@ hijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
                 Ok(false)
             );
         }
+    }
+
+    /// A signature whose `S` has the group order added to it satisfies the same equation as the
+    /// original. Both backends must reject it (RFC 8032 section 5.1.7 requires `S` below the
+    /// order).
+    #[test]
+    fn ed25519_rejects_a_non_canonical_s() {
+        if !info().ed25519_available {
+            return;
+        }
+        // The order of the base point, little-endian.
+        const ORDER: [u8; 32] = [
+            0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9,
+            0xde, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x10,
+        ];
+        for (_, public, text, signature) in RFC8032 {
+            let public = unhex::<32>(public);
+            let msg = message(text);
+            let good = unhex::<64>(signature);
+            assert_eq!(ed25519_verify(&public, &msg, &good), Ok(true));
+            let mut shifted = good;
+            let mut carry = 0u16;
+            for (byte, order) in shifted[32..].iter_mut().zip(ORDER) {
+                let sum = u16::from(*byte) + u16::from(order) + carry;
+                *byte = (sum & 0xff) as u8;
+                carry = sum >> 8;
+            }
+            assert_eq!(carry, 0, "S plus the order fits in 32 bytes");
+            assert_eq!(ed25519_verify(&public, &msg, &shifted), Ok(false));
+        }
+    }
+
+    #[test]
+    fn self_check_passes_where_sha256_is_offered() {
+        assert_eq!(self_check(), Ok(()));
     }
 
     #[test]

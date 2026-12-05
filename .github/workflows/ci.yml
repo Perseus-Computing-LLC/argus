@@ -155,14 +155,20 @@ jobs:
           cargo build --locked --release --features fips --bin argus-verify --target-dir "$RUNNER_TEMP/target-fips"
           BIN="$RUNNER_TEMP/target-fips/release/argus-verify"
           readelf -d "$BIN" | grep -q 'NEEDED.*libcrypto\.so\.3'
-          if nm -D --defined-only "$BIN" | grep -q ' EVP_'; then echo "OpenSSL is compiled into the binary"; exit 1; fi
+          # The EVP functions have to be imports, resolved from the shared library at run time. A
+          # binary with OpenSSL compiled in defines them itself and imports none.
+          nm -D --undefined-only "$BIN" | grep -q ' EVP_DigestInit_ex'
           "$BIN" --crypto-info
           "$BIN" --crypto-info | grep -q '"backend":"openssl"'
           printf '' > "$RUNNER_TEMP/empty.jsonl"
           set +e
-          "$BIN" --require-fips "$RUNNER_TEMP/empty.jsonl"; code=$?
+          "$BIN" --require-fips "$RUNNER_TEMP/empty.jsonl" 2> "$RUNNER_TEMP/refusal.txt"; code=$?
+          "$BIN" --require-fips --crypto-info > /dev/null 2>&1; info_code=$?
           set -e
+          cat "$RUNNER_TEMP/refusal.txt"
           test "$code" -eq 2
+          grep -q 'FIPS is required' "$RUNNER_TEMP/refusal.txt"
+          test "$info_code" -eq 2
 
       # The cross-language tests use the default build of the crate and of argus-verify; the
       # python_native column and the native-verifier tests then run against the feature build of
@@ -179,7 +185,7 @@ jobs:
           DIR=$(python -c "import argus_ledger_native, os; print(os.path.dirname(argus_ledger_native.__file__))")
           SO=$(ls "$DIR"/*.so)
           readelf -d "$SO" | grep -q 'NEEDED.*libcrypto\.so\.3'
-          if nm -D --defined-only "$SO" | grep -q ' EVP_'; then echo "OpenSSL is compiled into the extension"; exit 1; fi
+          nm -D --undefined-only "$SO" | grep -q ' EVP_DigestInit_ex'
           if ls "$DIR"/../argus_ledger_native.libs 2>/dev/null; then echo "a library was copied into the wheel"; exit 1; fi
 
       - name: Run pytest against the feature build

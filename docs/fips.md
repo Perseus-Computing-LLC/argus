@@ -45,8 +45,11 @@ python -c "import argus_ledger_native as n; print(n.crypto_backend())"
 ```
 
 `--crypto-info` prints the backend (`rustcrypto` or `openssl`), the OpenSSL version, whether
-OpenSSL's default properties require FIPS, the name of the provider that answers for SHA-256, and
-whether that provider offers Ed25519.
+OpenSSL's default properties require FIPS (`fips_enabled`), the name of the provider that answers
+for SHA-256 (`sha256_provider`), whether Ed25519 can be used in this process under those
+properties (`ed25519_available`; the lookup is for the process, not for one named provider), and
+`fips_provider_active`, which is true only when the build is `fips`, the properties require FIPS
+and the SHA-256 provider is the one named `fips`.
 
 ## Requiring it
 
@@ -57,14 +60,30 @@ whether that provider offers Ed25519.
 
 `argus-verify --require-fips` exits 2 without reading the ledger unless the binary was built with
 `fips`, OpenSSL's default properties require FIPS, and the provider named `fips` answers for
-SHA-256.
+SHA-256. With `--crypto-info` as well, the report is printed and the exit code is still 2.
 
-`AppendOnlyLedger(..., require_fips=True)` raises `argus_ledger.fips.FipsRequiredError` unless
-`_hashlib.get_fips_mode()` is 1 and, when the `cryptography` package is installed, its OpenSSL
-backend reports FIPS mode. A `cryptography` wheel from PyPI carries its own OpenSSL with no FIPS
-provider and fails this check; build the package against the system OpenSSL. A ledger opened this
-way verifies through `argus_ledger_native` only when the extension reports the FIPS provider
-answering, and verifies in Python otherwise.
+`AppendOnlyLedger(..., require_fips=True)` raises `argus_ledger.fips.FipsRequiredError`, before
+it creates or reads anything, unless:
+
+- `_hashlib.get_fips_mode()` is 1;
+- `hashlib.sha256` is OpenSSL's and gives the published digest for a known input (the mode is a
+  property query, and it can be set while no loaded provider satisfies it; every digest then
+  fails);
+- when the `cryptography` package is installed, its OpenSSL backend reports FIPS mode. A
+  `cryptography` wheel from PyPI carries its own OpenSSL with no FIPS provider and fails this
+  check; build the package against the system OpenSSL.
+
+Python has no way to ask OpenSSL which provider answered, so the Python check does not see the
+provider's name. The extension built with `fips` reports it (`argus_ledger.fips.status()["native"]`),
+and a ledger opened this way verifies through `argus_ledger_native` only when the extension reports
+the provider named `fips` answering; it verifies in Python otherwise.
+
+The requirement is checked where a ledger is opened. The functions the package exports for
+hashing, signing and verifying on their own (`argus_ledger.hasher`, `argus_ledger_native.verify_lines`,
+`proofweave`) do not read `ARGUS_REQUIRE_FIPS`. `argus-hook` and `argus-mcp` open a ledger, so the
+variable applies to them. `argus-hook` treats the refusal like any other failure to record: it
+prints one line to stderr and lets the tool call go on unrecorded, unless it runs with
+`--fail-closed`, which blocks the call.
 
 `argus_ledger.fips.status()` reports what the process sees without judging it.
 
@@ -83,7 +102,10 @@ A FIPS provider offers Ed25519 only if its validation includes it. The provider 
   writes nothing. The check is a known answer (the first RFC 8032 test signature), not the kind of
   error: `cryptography` reports a refused Ed25519 key as a `ValueError` about its length.
   `argus_ledger.fips.ed25519_available()` gives the result on its own.
-- Without `require_fips`, the same ledger fails with that `ValueError`.
+- Without `require_fips`, a ledger opened with an Ed25519 signing key fails with that
+  `ValueError`. A ledger opened only to verify (`verify_key`) reports each signature as invalid
+  when it verifies in Python. With the default build of the extension it is verified by
+  `ed25519-dalek`, as on any other host: the default build does not call OpenSSL.
 - HMAC-SHA256 signatures and unsigned hash chains are unaffected.
 
 Where the provider does offer Ed25519, a `fips` build applies the same strict rule as the default
@@ -95,11 +117,16 @@ build: small-order public keys and small-order `R` points are rejected before Op
   computes the public key in `ed25519-dalek`, in a `fips` build as well. Signing and verification
   go to OpenSSL.
 - Python code outside the ledger's hashing and signing still draws random bytes from the
-  operating system (`secrets`, `os.urandom`): the argument-digest key `argus-hook` creates and the
-  commitment salts in `proofweave`.
-- A passing check says the calls reach a FIPS provider. It does not say the provider's certificate
-  lists the machine's processor and operating system; compare the host against the certificate's
-  tested configurations.
+  operating system (`secrets`, `os.urandom`, `uuid.uuid4`): ledger event ids, the argument-digest
+  key `argus-hook` creates, and the token and commitment salts in `proofweave`.
+- A passing `--require-fips` says the provider named `fips` answers. A passing Python check says
+  OpenSSL's default properties require FIPS and SHA-256 computes under them. Neither says the
+  provider's certificate lists the machine's processor and operating system; compare the host
+  against the certificate's tested configurations.
+- In a `fips` build, hashing in the Rust API panics if no loaded provider offers SHA-256 under
+  the default properties (for example `fips=yes` with the FIPS provider not loaded).
+  `argus-verify` and the extension check first (`backend::self_check`) and report an error: exit
+  2, or `RuntimeError`.
 - A build with the `fips` feature on a host that is not in FIPS mode uses OpenSSL's default
   provider. It works, and `--crypto-info` says so.
 

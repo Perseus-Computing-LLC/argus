@@ -46,6 +46,7 @@ OPTIONS:
     --json                  Output results in structured machine-readable JSON
     --crypto-info           Print, as JSON, which cryptographic implementation this binary calls
                             and what it reports (backend, OpenSSL version, provider), then exit
+                            (0, or 2 when --require-fips is given and not satisfied)
     --require-fips          Refuse to run (exit 2) unless this binary was built with the `fips`
                             feature and the system OpenSSL's FIPS provider is the one that
                             answers. Setting ARGUS_REQUIRE_FIPS=1 does the same.
@@ -55,7 +56,8 @@ OPTIONS:
 EXIT CODES:
     0    Chain is cryptographically valid and all invariants hold
     1    Integrity violation (malformed record, broken hash, link, sequence, timestamp, signature or anchor)
-    2    Usage error, file not found, or --require-fips not satisfied
+    2    Usage error, file not found, --require-fips not satisfied, or (`fips` build) OpenSSL
+         has no SHA-256 to offer
 "#,
         env!("CARGO_PKG_VERSION")
     );
@@ -400,9 +402,10 @@ fn crypto_info_json() -> serde_json::Value {
 /// `ARGUS_REQUIRE_FIPS` asks for the check when it is set to anything but an empty string, `0`,
 /// `false`, `no` or `off` (any case). An unrecognised value therefore turns the check on.
 fn require_fips_from_env() -> bool {
-    std::env::var("ARGUS_REQUIRE_FIPS").is_ok_and(|value| {
+    // `var_os`, not `var`: a value that is not valid UTF-8 is still a value, and turns the check on.
+    std::env::var_os("ARGUS_REQUIRE_FIPS").is_some_and(|value| {
         !matches!(
-            value.trim().to_ascii_lowercase().as_str(),
+            value.to_string_lossy().trim().to_ascii_lowercase().as_str(),
             "" | "0" | "false" | "no" | "off"
         )
     })
@@ -465,6 +468,7 @@ fn main() {
     let mut verifying_key_path: Option<PathBuf> = None;
     let mut legacy_timestamps_before: Option<u64> = None;
     let mut require_fips = require_fips_from_env();
+    let mut crypto_info = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -481,8 +485,7 @@ fn main() {
                 json_mode = true;
             }
             "--crypto-info" => {
-                println!("{}", crypto_info_json());
-                std::process::exit(0);
+                crypto_info = true;
             }
             "--require-fips" => {
                 require_fips = true;
@@ -582,8 +585,25 @@ fn main() {
                  and does not call OpenSSL"
                     .to_string()
             };
-            exit_usage(json_mode, &detail);
+            // The report still goes out, so the refusal can be read next to its cause.
+            if crypto_info {
+                println!("{}", crypto_info_json());
+            }
+            exit_usage(json_mode && !crypto_info, &detail);
         }
+    }
+
+    if crypto_info {
+        println!("{}", crypto_info_json());
+        std::process::exit(0);
+    }
+
+    // Hashing panics when OpenSSL has no SHA-256 to offer; find that out here and say so.
+    if let Err(error) = argus_ledger::backend::self_check() {
+        exit_usage(
+            json_mode,
+            &format!("the cryptographic backend cannot compute SHA-256: {error}"),
+        );
     }
 
     let path = ledger_path
