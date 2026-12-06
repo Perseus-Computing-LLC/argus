@@ -32,6 +32,7 @@ from .protocols import (
     TamperDetectedError,
 )
 from .ledger import AppendOnlyLedger
+from .fips import FipsRequiredError
 from .proofweave import (
     AgentTraceBinding,
     MerkleMountainRange,
@@ -82,4 +83,5 @@ __all__ = [
     "SIGNATURE_DOMAIN",
     "compute_payload_digest",
     "ed25519_public_key",
+    "FipsRequiredError",
 ]

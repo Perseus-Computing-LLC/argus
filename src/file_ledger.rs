@@ -12,7 +12,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::os::unix::io::AsRawFd;
 
 use crate::{
-    hex_lower, sign_event_hash, validate_canonical_payload, validate_identifiers, AuditEvent,
+    hex_lower, try_sign_event_hash, validate_canonical_payload, validate_identifiers, AuditEvent,
     AuditLedgerReader, AuditLedgerWriter, AuditVerifier, ChainVerificationReport, LedgerError,
     VerificationPolicy, GENESIS_PREV_HASH, HASH_VERSION, MAX_PAYLOAD_BYTES,
 };
@@ -445,7 +445,8 @@ impl FileLedger {
         }
 
         let mut id = [0u8; 16];
-        getrandom::fill(&mut id).expect("OS RNG unavailable; cannot derive ledger identity");
+        crate::backend::fill_random(&mut id)
+            .expect("RNG unavailable; cannot derive ledger identity");
         let ledger_id = hex_lower(&id);
 
         Ok(Self {
@@ -989,7 +990,8 @@ impl FileLedger {
                 let signature = self
                     .signing_key
                     .as_deref()
-                    .map(|key| sign_event_hash(key, &event_hash));
+                    .map(|key| try_sign_event_hash(key, &event_hash))
+                    .transpose()?;
 
                 let event = AuditEvent {
                     sequence,
@@ -1102,7 +1104,8 @@ impl AuditLedgerWriter for FileLedger {
             let signature = self
                 .signing_key
                 .as_deref()
-                .map(|key| sign_event_hash(key, &event_hash));
+                .map(|key| try_sign_event_hash(key, &event_hash))
+                .transpose()?;
 
             let event = AuditEvent {
                 sequence,

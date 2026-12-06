@@ -461,3 +461,174 @@ fn symlink_ledger_path_refused_with_exit_2() {
     assert_eq!(code, 2, "symlink must be refused with exit 2: {json}");
     assert_eq!(json["valid"], false);
 }
+
+/// Runs `argus-verify` with `ARGUS_REQUIRE_FIPS` set to `value` (unset when `None`) and returns
+/// the exit code, stdout and stderr.
+fn run_with_requirement(
+    value: Option<&std::ffi::OsStr>,
+    args: &[&str],
+) -> (Option<i32>, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_argus-verify"));
+    command.args(args).env_remove("ARGUS_REQUIRE_FIPS");
+    if let Some(value) = value {
+        command.env("ARGUS_REQUIRE_FIPS", value);
+    }
+    let out = command.output().expect("spawn argus-verify");
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// The exit code a met or unmet requirement gives here: 0 only where the report itself says the
+/// FIPS provider answers, so the tests below hold on a FIPS host as well as on an ordinary one.
+fn exit_under_requirement() -> i32 {
+    let (code, stdout, _) = run_with_requirement(None, &["--crypto-info"]);
+    assert_eq!(code, Some(0), "--crypto-info alone reports and exits 0");
+    let report: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    if report["fips_provider_active"] == true {
+        0
+    } else {
+        2
+    }
+}
+
+#[test]
+fn crypto_info_does_not_exit_before_the_requirement_is_evaluated() {
+    let want = exit_under_requirement();
+    for args in [
+        &["--require-fips", "--crypto-info"],
+        &["--crypto-info", "--require-fips"],
+    ] {
+        let (code, stdout, stderr) = run_with_requirement(None, args);
+        assert_eq!(code, Some(want), "{args:?}: {stderr}");
+        // The report is still printed, so the reason for a refusal can be read from it.
+        let report: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert!(report["backend"].is_string(), "{stdout}");
+        if want == 2 {
+            assert!(stderr.contains("FIPS is required"), "{stderr}");
+        }
+    }
+    let (code, _, stderr) =
+        run_with_requirement(Some(std::ffi::OsStr::new("1")), &["--crypto-info"]);
+    assert_eq!(code, Some(want), "{stderr}");
+    // Control: the values that mean "off" leave --crypto-info at exit 0.
+    for off in ["", "0", "false", "No", "OFF"] {
+        let (code, _, stderr) =
+            run_with_requirement(Some(std::ffi::OsStr::new(off)), &["--crypto-info"]);
+        assert_eq!(code, Some(0), "{off:?}: {stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_requirement_value_that_is_not_utf8_turns_the_check_on() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let want = exit_under_requirement();
+    let path = scratch("cli_require_fips_bytes");
+    two_good_events(&path);
+    let value = std::ffi::OsStr::from_bytes(&[0xff, 0xfe]);
+    let (code, _, stderr) = run_with_requirement(Some(value), &["--json", path.to_str().unwrap()]);
+    assert_eq!(code, Some(want), "{stderr}");
+    // Control: without the variable the same ledger verifies.
+    let (code, _, stderr) = run_with_requirement(None, &["--json", path.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{stderr}");
+}
+
+/// The characters Python's `str.strip()` removes include U+001C to U+001F; `argus_ledger.fips`
+/// reads the variable with it, so the two must agree on a value padded with them.
+#[test]
+fn a_requirement_value_is_trimmed_the_way_the_python_package_trims_it() {
+    for off in ["\u{1c}", "\u{1f}0", "off\u{1d}", " \u{1e}\tNo\u{a0}\n"] {
+        let (code, _, stderr) =
+            run_with_requirement(Some(std::ffi::OsStr::new(off)), &["--crypto-info"]);
+        assert_eq!(code, Some(0), "{off:?}: {stderr}");
+    }
+    // Control: a character neither side trims leaves the value unrecognised, which is "on".
+    let (code, _, stderr) =
+        run_with_requirement(Some(std::ffi::OsStr::new("\u{feff}0")), &["--crypto-info"]);
+    assert_eq!(code, Some(exit_under_requirement()), "{stderr}");
+}
+
+/// An OpenSSL configuration that requires FIPS while loading only the default provider: OpenSSL
+/// then has no SHA-256 to give.
+const NO_SHA256_CNF: &str = "\
+openssl_conf = openssl_init
+
+[openssl_init]
+providers = provider_sect
+alg_section = evp_properties
+
+[provider_sect]
+default = default_sect
+
+[default_sect]
+activate = 1
+
+[evp_properties]
+default_properties = fips=yes
+";
+
+/// A real process, nothing stubbed. The `fips` build says it cannot hash and exits 2, as text
+/// and as one JSON document; the default build does not use OpenSSL and verifies as usual.
+#[test]
+fn a_build_that_cannot_hash_says_so_and_exits_2() {
+    let path = scratch("cli_no_sha256");
+    two_good_events(&path);
+    let config = path.with_file_name("no-sha256.cnf");
+    std::fs::write(&config, NO_SHA256_CNF).unwrap();
+    let run_without_sha256 = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_argus-verify"))
+            .args(args)
+            .env_remove("ARGUS_REQUIRE_FIPS")
+            .env("OPENSSL_CONF", &config)
+            .output()
+            .expect("spawn argus-verify");
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let ledger = path.to_str().unwrap();
+
+    // What the configuration did to this process. On a host whose OpenSSL loads its FIPS provider
+    // whatever the file lists, SHA-256 is still there and nothing below is refused.
+    let (info_code, info, info_stderr) = run_without_sha256(&["--crypto-info"]);
+    assert_eq!(info_code, Some(0), "{info} {info_stderr}");
+    let info: serde_json::Value = serde_json::from_str(info.trim()).unwrap();
+    let cannot_hash = info["backend"] == "openssl" && info["sha256_provider"].is_null();
+    assert_eq!(info["backend"] == "openssl", cfg!(feature = "fips"));
+    if cfg!(feature = "fips") && exit_under_requirement() == 2 {
+        // Not a FIPS host: the configuration must have taken SHA-256 away, or the branch this
+        // test is for does not run.
+        assert!(cannot_hash, "{info}");
+    }
+
+    let (code, stdout, stderr) = run_without_sha256(&[ledger]);
+    let (json_code, json_stdout, json_stderr) = run_without_sha256(&["--json", ledger]);
+    if cannot_hash {
+        assert_eq!(code, Some(2), "{stdout} {stderr}");
+        assert!(stderr.contains("cannot compute SHA-256"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert_eq!(json_code, Some(2), "{json_stdout} {json_stderr}");
+        let report: serde_json::Value = serde_json::from_str(json_stdout.trim()).unwrap();
+        assert_eq!(report["valid"], false, "{json_stdout}");
+        assert!(
+            report["error"]
+                .as_str()
+                .unwrap()
+                .contains("cannot compute SHA-256"),
+            "{json_stdout}"
+        );
+        assert!(!json_stderr.contains("panicked"), "{json_stderr}");
+    } else {
+        assert_eq!(code, Some(0), "{stdout} {stderr}");
+        assert_eq!(json_code, Some(0), "{json_stdout} {json_stderr}");
+    }
+    // Control: the same binary and ledger without that configuration verify.
+    let (code, _, stderr) = run_with_requirement(None, &["--json", ledger]);
+    assert_eq!(code, Some(0), "{stderr}");
+}

@@ -6,8 +6,11 @@
 //! `VerificationPolicy::verify_stream` treats an `Err` record. The Python package owns file
 //! access and locking; this module owns the verdict.
 
-use argus_ledger::{AuditEvent, ChainAnchor, ChainVerificationReport, ChainVerifier, LedgerError, VerificationPolicy};
-use pyo3::exceptions::PyValueError;
+use argus_ledger::{
+    AuditEvent, ChainAnchor, ChainVerificationReport, ChainVerifier, LedgerError,
+    VerificationPolicy,
+};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
@@ -40,9 +43,15 @@ fn report_to_dict<'py>(
     out.set_item("head_hash", &report.head_hash)?;
     out.set_item("first_broken_sequence", report.first_broken_sequence)?;
     out.set_item("error_detail", report.error_detail.as_deref())?;
-    out.set_item("failure_kind", failure_kind(parse_failure, report.failure.as_ref()))?;
+    out.set_item(
+        "failure_kind",
+        failure_kind(parse_failure, report.failure.as_ref()),
+    )?;
     out.set_item("legacy_events", report.legacy_events)?;
-    out.set_item("legacy_timestamp_regressions", report.legacy_timestamp_regressions)?;
+    out.set_item(
+        "legacy_timestamp_regressions",
+        report.legacy_timestamp_regressions,
+    )?;
     out.set_item("warnings", PyList::new(py, &report.warnings)?)?;
     Ok(out)
 }
@@ -54,8 +63,7 @@ fn report_to_dict<'py>(
 /// structural/hash faults at sequence 1 still report first, and any signature check fails with
 /// `InvalidSignature` rather than raising `ValueError`.
 const INVALID_KEY_SENTINEL: [u8; 32] = [
-    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
 /// Verify an iterable of ledger lines (each one JSON record, blanks already removed). A line
@@ -75,15 +83,22 @@ fn verify_lines<'py>(
     legacy_timestamps_before: Option<u64>,
 ) -> PyResult<Bound<'py, PyDict>> {
     if legacy_timestamps_before == Some(0) {
-        return Err(PyValueError::new_err("legacy_timestamps_before must be >= 1"));
+        return Err(PyValueError::new_err(
+            "legacy_timestamps_before must be >= 1",
+        ));
     }
+    // Hashing panics when OpenSSL has no SHA-256 to offer (`fips` build); raise instead.
+    argus_ledger::backend::self_check().map_err(|e| {
+        PyRuntimeError::new_err(format!(
+            "the cryptographic backend cannot compute SHA-256: {e}"
+        ))
+    })?;
     let verifying_key = match verifying_key {
         None => None,
         Some(bytes) => {
-            let raw: [u8; 32] = bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| PyValueError::new_err("verifying_key must be a 32-byte Ed25519 public key"))?;
+            let raw: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
+                PyValueError::new_err("verifying_key must be a 32-byte Ed25519 public key")
+            })?;
             let vk = ed25519_dalek::VerifyingKey::from_bytes(&raw).unwrap_or_else(|_| {
                 ed25519_dalek::VerifyingKey::from_bytes(&INVALID_KEY_SENTINEL)
                     .expect("identity point is a valid compressed Edwards point")
@@ -92,7 +107,10 @@ fn verify_lines<'py>(
         }
     };
     let policy = VerificationPolicy {
-        anchor: anchor.map(|(sequence, event_hash)| ChainAnchor { sequence, event_hash }),
+        anchor: anchor.map(|(sequence, event_hash)| ChainAnchor {
+            sequence,
+            event_hash,
+        }),
         anchors: Vec::new(),
         verifying_key,
         legacy_timestamps_before,
@@ -144,8 +162,27 @@ fn crate_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Which cryptographic implementation this extension calls and what it reports: `backend`
+/// (`"rustcrypto"`, or `"openssl"` when built with the `fips` feature), `openssl_version`,
+/// `fips_enabled` (OpenSSL's default properties require FIPS), `sha256_provider`,
+/// `ed25519_available`, and `fips_provider_active` (the three together: an OpenSSL build, FIPS
+/// required, and the provider named `fips` answering for SHA-256).
+#[pyfunction]
+fn crypto_backend(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let info = argus_ledger::backend::info();
+    let out = PyDict::new(py);
+    out.set_item("backend", info.name)?;
+    out.set_item("openssl_version", info.openssl_version.as_deref())?;
+    out.set_item("fips_enabled", info.fips_enabled)?;
+    out.set_item("sha256_provider", info.sha256_provider.as_deref())?;
+    out.set_item("ed25519_available", info.ed25519_available)?;
+    out.set_item("fips_provider_active", info.fips_provider_active())?;
+    Ok(out)
+}
+
 #[pymodule]
 fn argus_ledger_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(crypto_backend, m)?)?;
     m.add_function(wrap_pyfunction!(verify_lines, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_json_line, m)?)?;
     m.add_function(wrap_pyfunction!(crate_version, m)?)?;
