@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Tests: one control in `tests/rv1110_v1_ed25519_verifier_split.py` failed under an OpenSSL provider
+  that does not offer Ed25519.** `test_control_unkeyed_format_1_ledger_gets_one_verdict` verifies with
+  no key, but the ledger it reads is signed with Ed25519 when it is made. 0.1.0-alpha.13 moved the
+  file's import-time key into the tests and marked the keyed tests to skip there; this one was left
+  unmarked and failed with the provider's refusal (seen in the UBI 9 profile image on 2026-12-06,
+  forced provider and a kernel in FIPS mode). It now skips like the others. No library change.
+
 ## [0.1.0-alpha.13] - 2026-12-06
 
 ### Added
