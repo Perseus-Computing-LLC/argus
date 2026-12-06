@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "argus-ledger-native"
-version = "0.1.0a11"
+version = "0.1.0a12"
 description = "Python extension exposing the argus-ledger Rust chain verifier."
 readme = "README.md"
 license = { text = "MIT" }

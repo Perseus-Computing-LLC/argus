@@ -22,17 +22,17 @@ Agents run commands, call APIs and edit files. Afterwards the log is the only ac
 
 ## Install
 
-This README describes 0.1.0-alpha.11 (0.1.0a11 on PyPI). It is a pre-release, so name the version.
+This README describes 0.1.0-alpha.12 (0.1.0a12 on PyPI). It is a pre-release, so name the version.
 
 ```toml
 # Rust: Cargo.toml
 [dependencies]
-argus-ledger = "0.1.0-alpha.11"
+argus-ledger = "0.1.0-alpha.12"
 ```
 
 ```bash
 # Python
-pip install argus-ledger==0.1.0a11
+pip install argus-ledger==0.1.0a12
 ```
 
 ## Quickstart

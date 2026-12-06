@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.12] - 2026-12-06
+
 ### Added
 - **Opt-in `fips` Cargo feature and `require_fips`.** With `--features fips` the crate, `argus-verify` and
   `argus_ledger_native` do SHA-256, Ed25519 and random bytes through the system OpenSSL 3 `libcrypto`,
