@@ -31,6 +31,10 @@ getrandom = "0.4"
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value", "arbitrary_precision"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = { version = "0.11", default-features = false }
+# ECDSA P-384 / SHA-384 signatures in the default build. A `fips` build compiles it and never
+# calls it: there OpenSSL makes and checks these signatures.
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "arithmetic"] }
+zeroize = "1"
 
 [[bin]]
 name = "argus-verify"

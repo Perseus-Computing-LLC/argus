@@ -14,9 +14,10 @@ Everything here is opt-in. A default build and a default install behave exactly 
 | --- | --- | --- |
 | Rust crate, `argus-verify`, `argus_ledger_native`: SHA-256 | RustCrypto `sha2` | `EVP_Digest*` in the system `libcrypto.so.3` |
 | Same: Ed25519 sign and verify | `ed25519-dalek` | `EVP_DigestSign` / `EVP_DigestVerify` in the system `libcrypto.so.3` |
+| Same: ECDSA P-384 with SHA-384, sign and verify | RustCrypto `p384` | `EVP_DigestSign` / `EVP_DigestVerify` in the system `libcrypto.so.3` |
 | Same: ledger identity bytes | `getrandom` | `RAND_bytes` |
 | Python library: SHA-256, HMAC-SHA256 | `hashlib`, `hmac` (the OpenSSL Python links) | unchanged; the check confirms that OpenSSL is in FIPS mode |
-| Python library: Ed25519 | `cryptography` | unchanged; the check confirms its backend is in FIPS mode |
+| Python library: Ed25519, ECDSA P-384 | `cryptography` | unchanged; the check confirms its backend is in FIPS mode |
 
 The opt-in for the Rust paths is the Cargo feature `fips`. It links the system OpenSSL 3
 dynamically; the `openssl` crate's `vendored` feature is never used, so no copy of OpenSSL is
@@ -47,7 +48,8 @@ python -c "import argus_ledger_native as n; print(n.crypto_backend())"
 `--crypto-info` prints the backend (`rustcrypto` or `openssl`), the OpenSSL version, whether
 OpenSSL's default properties require FIPS (`fips_enabled`), the name of the provider that answers
 for SHA-256 (`sha256_provider`), whether Ed25519 can be used in this process under those
-properties (`ed25519_available`; the lookup is for the process, not for one named provider), and
+properties (`ed25519_available`; the lookup is for the process, not for one named provider), the
+same for ECDSA P-384 with SHA-384 (`ecdsa_p384_available`), and
 `fips_provider_active`, which is true only when the build is `fips`, the properties require FIPS
 and the SHA-256 provider is the one named `fips`.
 
@@ -112,6 +114,37 @@ A FIPS provider offers Ed25519 only if its validation includes it. The provider 
 Where the provider does offer Ed25519, a `fips` build applies the same strict rule as the default
 build: small-order public keys and small-order `R` points are rejected before OpenSSL is asked.
 
+## ECDSA P-384 with SHA-384
+
+The scheme `ecdsa-p384-sha384` is the asymmetric signature for a host whose provider leaves
+Ed25519 out. The RHEL 9 provider named above offers ECDSA with P-384 and SHA-384.
+
+- A signature is `ecdsa-p384-sha384:` followed by 192 lowercase hex digits: `r` then `s`, 48
+  bytes each (IEEE P1363), with `1 <= r < n` and `1 <= s <= n // 2`. The signer lowers `s` before
+  writing; a verifier refuses the upper twin and every other spelling (uppercase, DER, a
+  different length), so a signed record has one valid form. The record format is unchanged
+  (`hash_version` 2), and the signed bytes are the same as for the other schemes.
+- Keys at a file or command line: an unencrypted PEM PKCS#8 private key and a PEM
+  SubjectPublicKeyInfo public key, as `openssl genpkey` and `openssl pkey -pubout` write them.
+  In memory a public key may also be the 97-byte uncompressed point. Another curve, a compressed
+  point, a point off the curve and a private key where a public key belongs are refused.
+- Python: `AppendOnlyLedger(path, signing_key=private_pem, signature_scheme="ecdsa-p384-sha384")`
+  to write, `AppendOnlyLedger(path, verify_key=public_pem, signature_scheme="ecdsa-p384-sha384")`
+  to check. With `require_fips=True` both open where the provider offers the scheme
+  (`argus_ledger.fips.ecdsa_p384_available()`) and raise `FipsRequiredError` where it does not.
+- `argus-verify --verifying-key public.pem ledger.jsonl` reads the scheme from the PEM file;
+  `--signature-scheme ecdsa-p384-sha384` names it outright. A raw 32-byte or 64-hex key file is
+  an Ed25519 key, as before. A key file in one scheme's form with the other scheme named is a
+  usage error (exit 2).
+- OpenSSL draws a fresh nonce for each signature, so two signatures of one event differ and
+  both verify. The default Rust build derives its nonce from the key and the message (RFC 6979).
+  Nothing depends on which: the tests check that each implementation accepts what the others
+  sign, not that the bytes repeat.
+- An existing ledger keeps its scheme. A ledger signed with Ed25519 is still checked with its
+  Ed25519 key on a host that offers Ed25519; a writer that moves to a host without it starts
+  signing with a P-384 key in a new ledger file, and the old file stays verifiable where
+  Ed25519 is available.
+
 ## What this does not cover
 
 - The Rust API keeps the `ed25519_dalek` key types. Building a `SigningKey` from its 32-byte seed
@@ -135,4 +168,7 @@ build: small-order public keys and small-order `R` points are rejected before Op
 
 The default build and the `fips` build produce and accept the same bytes. The test suite runs
 against both; `src/backend.rs` checks SHA-256 against published vectors and Ed25519 against
-RFC 8032, including the small-order cases.
+RFC 8032, including the small-order cases. For ECDSA P-384, `tests/vectors/ecdsa_p384_sha384`
+holds a ledger with records signed by the Python package, by the default build and by the `fips`
+build, and signatures that must not verify; `tests/ecdsa_p384_vectors.rs` and
+`tests/test_ecdsa_p384.py` check them with each build and each verifier.

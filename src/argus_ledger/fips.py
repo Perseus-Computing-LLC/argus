@@ -13,10 +13,13 @@ What is checked:
   FIPS mode: ``_hashlib.get_fips_mode() == 1``.
 * ``hashlib.sha256`` is OpenSSL's and gives the published digest for a known input. The flag
   above is a property query, and it can be set while no loaded provider satisfies it.
-* When the ``cryptography`` package is importable (it does the Ed25519 signatures), its OpenSSL
-  backend reports FIPS mode too. A ``cryptography`` wheel from PyPI carries its own copy of
+* When the ``cryptography`` package is importable (it does the Ed25519 and the ECDSA P-384
+  signatures), its OpenSSL backend reports FIPS mode too. A ``cryptography`` wheel from PyPI carries its own copy of
   OpenSSL with no FIPS provider and fails this check; the package has to be built against the
   system OpenSSL.
+* A ledger that signs or checks Ed25519 or ECDSA P-384 signatures opens only when the provider
+  offers that algorithm. A FIPS provider whose validation leaves Ed25519 out refuses it; ECDSA
+  over P-384 with SHA-384 (``ecdsa-p384-sha384``) is the asymmetric scheme to use there.
 * The ``argus_ledger_native`` extension is used for verification only when it was built with its
   ``fips`` feature and reports the FIPS provider answering; otherwise verification runs in Python.
 
@@ -133,6 +136,38 @@ def ed25519_available() -> Optional[bool]:
     return True
 
 
+# RFC 6979 appendix A.2.6: the P-384 public key, and its signature over "sample" with SHA-384.
+_ECDSA_P384_KNOWN_PUBLIC_KEY = bytes.fromhex(
+    "04"
+    "ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc13"
+    "8015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720"
+)
+_ECDSA_P384_KNOWN_R = 0x94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46
+_ECDSA_P384_KNOWN_S = 0x99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8
+
+
+def ecdsa_p384_available() -> Optional[bool]:
+    """Whether the ``cryptography`` backend can check an ECDSA P-384 / SHA-384 signature in this
+    process; None when the package is not installed.
+
+    Found out by checking the RFC 6979 test signature. The input is known to be good, so a failure
+    of any kind means the active OpenSSL provider does not offer the curve or the digest."""
+    try:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+    except ImportError:
+        return None
+    try:
+        key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), _ECDSA_P384_KNOWN_PUBLIC_KEY)
+        key.verify(
+            encode_dss_signature(_ECDSA_P384_KNOWN_R, _ECDSA_P384_KNOWN_S), b"sample", ec.ECDSA(hashes.SHA384())
+        )
+    except Exception:
+        return False
+    return True
+
+
 def _openssl_version() -> Optional[str]:
     try:
         import ssl
@@ -148,7 +183,7 @@ def status() -> Dict[str, Any]:
     ``hashlib.sha256`` is OpenSSL's and gives the published digest for a known input.
     ``cryptography_fips``:
     True, False, or None when ``cryptography`` is not installed. ``ed25519_available``: see
-    :func:`ed25519_available`. ``native``: the extension's own
+    :func:`ed25519_available`. ``ecdsa_p384_available``: see :func:`ecdsa_p384_available`. ``native``: the extension's own
     report (see ``argus_ledger_native.crypto_backend``), or None when it is not installed."""
     return {
         "required": required(),
@@ -157,17 +192,21 @@ def status() -> Dict[str, Any]:
         "cryptography_fips": _cryptography_fips(),
         "openssl_version": _openssl_version(),
         "ed25519_available": ed25519_available(),
+        "ecdsa_p384_available": ecdsa_p384_available(),
         "native": _native.crypto_backend() if _native.available() else None,
     }
 
 
-def failures(*, ed25519: bool = False) -> List[str]:
+def failures(*, ed25519: bool = False, ecdsa_p384: bool = False) -> List[str]:
     """Reasons the FIPS requirement is not met; empty when it is.
 
     ``ed25519``: the caller will make or check Ed25519 signatures, so ``cryptography`` must be
     installed, its backend must be in FIPS mode, and the provider must offer Ed25519 (see
     :func:`ed25519_available`). A FIPS provider whose validation does not include Ed25519 does
-    not."""
+    not.
+
+    ``ecdsa_p384``: the caller will make or check ECDSA P-384 / SHA-384 signatures; the same three
+    conditions apply to that algorithm (see :func:`ecdsa_p384_available`)."""
     reasons = []
     mode = _hashlib_fips_mode()
     if mode != 1:
@@ -187,17 +226,24 @@ def failures(*, ed25519: bool = False) -> List[str]:
         )
     elif crypto is None and ed25519:
         reasons.append("Ed25519 needs the cryptography package, which is not installed")
+    elif crypto is None and ecdsa_p384:
+        reasons.append("ECDSA P-384 needs the cryptography package, which is not installed")
     if ed25519 and crypto is not None and not ed25519_available():
         reasons.append(
             "the active OpenSSL provider does not offer Ed25519, so this process cannot make or "
             "check Ed25519 signatures"
         )
+    if ecdsa_p384 and crypto is not None and not ecdsa_p384_available():
+        reasons.append(
+            "the active OpenSSL provider does not offer ECDSA over P-384 with SHA-384, so this "
+            "process cannot make or check ecdsa-p384-sha384 signatures"
+        )
     return reasons
 
 
-def check(*, ed25519: bool = False) -> None:
+def check(*, ed25519: bool = False, ecdsa_p384: bool = False) -> None:
     """Raise :class:`FipsRequiredError` unless :func:`failures` is empty."""
-    reasons = failures(ed25519=ed25519)
+    reasons = failures(ed25519=ed25519, ecdsa_p384=ecdsa_p384)
     if reasons:
         raise FipsRequiredError("FIPS is required, but " + "; ".join(reasons))
 

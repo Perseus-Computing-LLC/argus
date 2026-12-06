@@ -12,8 +12,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::os::unix::io::AsRawFd;
 
 use crate::{
-    hex_lower, try_sign_event_hash, validate_canonical_payload, validate_identifiers, AuditEvent,
-    AuditLedgerReader, AuditLedgerWriter, AuditVerifier, ChainVerificationReport, LedgerError,
+    hex_lower, validate_canonical_payload, validate_identifiers, AuditEvent, AuditLedgerReader,
+    AuditLedgerWriter, AuditVerifier, ChainVerificationReport, LedgerError, SigningKey,
     VerificationPolicy, GENESIS_PREV_HASH, HASH_VERSION, MAX_PAYLOAD_BYTES,
 };
 
@@ -398,7 +398,7 @@ const TAIL_BLOCK_SIZE: u64 = 65536;
 #[derive(Clone)]
 pub struct FileLedger {
     path: PathBuf,
-    signing_key: Option<Arc<ed25519_dalek::SigningKey>>,
+    signing_key: Option<Arc<SigningKey>>,
     ledger_id: Arc<str>,
     lock: Arc<Mutex<()>>,
     index: Arc<Mutex<SparseIndex>>,
@@ -412,19 +412,17 @@ impl FileLedger {
         Self::open(path, None)
     }
 
-    /// Open the audit ledger at `path`, signing every appended event with an Ed25519 signing key.
+    /// Open the audit ledger at `path`, signing every appended event with a signing key: an
+    /// `ed25519_dalek::SigningKey`, an [`crate::EcdsaP384SigningKey`] or a [`SigningKey`].
     /// Like [`FileLedger::new`], this creates nothing until the first append.
     pub fn with_signing_key<P: AsRef<Path>>(
         path: P,
-        signing_key: ed25519_dalek::SigningKey,
+        signing_key: impl Into<SigningKey>,
     ) -> Result<Self, LedgerError> {
-        Self::open(path, Some(signing_key))
+        Self::open(path, Some(signing_key.into()))
     }
 
-    fn open<P: AsRef<Path>>(
-        path: P,
-        signing_key: Option<ed25519_dalek::SigningKey>,
-    ) -> Result<Self, LedgerError> {
+    fn open<P: AsRef<Path>>(path: P, signing_key: Option<SigningKey>) -> Result<Self, LedgerError> {
         let path = path.as_ref().to_path_buf();
 
         // An existing regular file is kept owner-only via fd-based fchmod (best effort; a
@@ -990,7 +988,7 @@ impl FileLedger {
                 let signature = self
                     .signing_key
                     .as_deref()
-                    .map(|key| try_sign_event_hash(key, &event_hash))
+                    .map(|key| key.try_sign_event_hash(&event_hash))
                     .transpose()?;
 
                 let event = AuditEvent {
@@ -1104,7 +1102,7 @@ impl AuditLedgerWriter for FileLedger {
             let signature = self
                 .signing_key
                 .as_deref()
-                .map(|key| try_sign_event_hash(key, &event_hash))
+                .map(|key| key.try_sign_event_hash(&event_hash))
                 .transpose()?;
 
             let event = AuditEvent {

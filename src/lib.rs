@@ -59,10 +59,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod backend;
+pub mod ecdsa_p384;
 pub mod file_ledger;
 
 use backend::Sha256;
 pub use backend::{BackendError, CryptoBackendInfo};
+pub use ecdsa_p384::{EcdsaP384SigningKey, EcdsaP384VerifyingKey};
 pub use file_ledger::{FileLedger, RecordLines};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -149,9 +151,11 @@ pub struct VerificationPolicy {
     pub anchor: Option<ChainAnchor>,
     /// If set, every anchor checkpoint in this list must be witnessed by the chain.
     pub anchors: Vec<ChainAnchor>,
-    /// If set, every event must carry a valid signature by this key; missing, stripped, or
-    /// foreign signatures fail verification.
-    pub verifying_key: Option<ed25519_dalek::VerifyingKey>,
+    /// If set, every event must carry a valid signature by this key, in this key's scheme;
+    /// missing, stripped, or foreign signatures fail verification, and so does a signature in
+    /// another scheme. An `ed25519_dalek::VerifyingKey` or an [`EcdsaP384VerifyingKey`]
+    /// converts with `.into()`.
+    pub verifying_key: Option<VerifyingKey>,
     /// Accept-as-historic cutoff (issue #14). Ledgers written before the strictly-increasing
     /// timestamp rule can hold records whose timestamp is not after their predecessor's (a
     /// host clock stepping backwards). With this set, such a regression at a sequence below the
@@ -426,6 +430,163 @@ fn hex_string(hex: [u8; 64]) -> String {
 /// replayed into nor produced by another protocol that uses the same key.
 const SIGNATURE_DOMAIN: &[u8] = b"argus.event.sig.v1\0";
 
+/// The bytes a signature covers: the bare event hash in format 1, the domain tag followed by
+/// the hash in format 2. Every scheme signs the same message.
+fn signed_message(event_hash: &str, hash_version: u8) -> Vec<u8> {
+    match hash_version {
+        1 => event_hash.as_bytes().to_vec(),
+        _ => [SIGNATURE_DOMAIN, event_hash.as_bytes()].concat(),
+    }
+}
+
+/// A public key that checks event signatures, tagged with its scheme. The verifier checks
+/// signatures in the scheme of the key it was given and no other: the signature string never
+/// chooses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyingKey {
+    /// Ed25519 (`ed25519:` signatures).
+    Ed25519(ed25519_dalek::VerifyingKey),
+    /// ECDSA over NIST P-384 with SHA-384 (`ecdsa-p384-sha384:` signatures).
+    EcdsaP384(EcdsaP384VerifyingKey),
+}
+
+impl VerifyingKey {
+    /// Name of the key's signature scheme: `"ed25519"` or `"ecdsa-p384-sha384"`.
+    pub fn scheme(&self) -> &'static str {
+        match self {
+            Self::Ed25519(_) => "ed25519",
+            Self::EcdsaP384(_) => ecdsa_p384::SCHEME,
+        }
+    }
+
+    /// Check `signature` over the hash of a record written in hash format `hash_version`.
+    /// `Ok(false)` is a signature that does not verify (a signature in another scheme
+    /// included); `Err` is a backend that cannot check this scheme, which callers must treat
+    /// as not verified.
+    pub fn try_verify_event_signature(
+        &self,
+        event_hash: &str,
+        signature: &str,
+        hash_version: u8,
+    ) -> Result<bool, BackendError> {
+        match self {
+            Self::Ed25519(key) => try_verify_event_signature_ed25519(
+                event_hash,
+                signature,
+                key.as_bytes(),
+                hash_version,
+            ),
+            Self::EcdsaP384(key) => {
+                try_verify_event_signature_ecdsa_p384(event_hash, signature, key, hash_version)
+            }
+        }
+    }
+}
+
+impl From<ed25519_dalek::VerifyingKey> for VerifyingKey {
+    fn from(key: ed25519_dalek::VerifyingKey) -> Self {
+        Self::Ed25519(key)
+    }
+}
+
+impl From<EcdsaP384VerifyingKey> for VerifyingKey {
+    fn from(key: EcdsaP384VerifyingKey) -> Self {
+        Self::EcdsaP384(key)
+    }
+}
+
+/// A private key a ledger signs appended events with, tagged with its scheme.
+#[derive(Debug, Clone)]
+pub enum SigningKey {
+    /// Ed25519.
+    Ed25519(ed25519_dalek::SigningKey),
+    /// ECDSA over NIST P-384 with SHA-384.
+    EcdsaP384(EcdsaP384SigningKey),
+}
+
+impl SigningKey {
+    /// The public key that checks this key's signatures.
+    pub fn verifying_key(&self) -> VerifyingKey {
+        match self {
+            Self::Ed25519(key) => VerifyingKey::Ed25519(key.verifying_key()),
+            Self::EcdsaP384(key) => VerifyingKey::EcdsaP384(key.verifying_key()),
+        }
+    }
+
+    /// Sign a format-2 event hash in this key's scheme. The ledgers' `append` goes through
+    /// this function, so an append that cannot be signed fails and records nothing.
+    pub fn try_sign_event_hash(&self, event_hash: &str) -> Result<String, LedgerError> {
+        match self {
+            Self::Ed25519(key) => try_sign_event_hash(key, event_hash),
+            Self::EcdsaP384(key) => try_sign_event_hash_ecdsa_p384(key, event_hash),
+        }
+    }
+}
+
+impl From<ed25519_dalek::SigningKey> for SigningKey {
+    fn from(key: ed25519_dalek::SigningKey) -> Self {
+        Self::Ed25519(key)
+    }
+}
+
+impl From<EcdsaP384SigningKey> for SigningKey {
+    fn from(key: EcdsaP384SigningKey) -> Self {
+        Self::EcdsaP384(key)
+    }
+}
+
+/// Sign an event hash with ECDSA P-384 / SHA-384: `ecdsa-p384-sha384:` and 192 lowercase hex
+/// digits (`r` then `s`, with `s` in the lower half of the group order).
+///
+/// The default build uses the deterministic nonce of RFC 6979. A `fips` build asks OpenSSL,
+/// which draws a random nonce, and returns [`LedgerError::InvalidSignature`] when the active
+/// provider does not offer the algorithm.
+pub fn try_sign_event_hash_ecdsa_p384(
+    signing_key: &EcdsaP384SigningKey,
+    event_hash: &str,
+) -> Result<String, LedgerError> {
+    let message = signed_message(event_hash, HASH_VERSION);
+    let signature = signing_key.sign(&message).map_err(|error| {
+        LedgerError::InvalidSignature(format!("ECDSA P-384 signing is {error}"))
+    })?;
+    let mut encoded = String::with_capacity(ecdsa_p384::PREFIX.len() + 2 * signature.len());
+    encoded.push_str(ecdsa_p384::PREFIX);
+    encoded.push_str(&hex_lower(&signature));
+    Ok(encoded)
+}
+
+/// Verify the ECDSA P-384 / SHA-384 signature of a record written in hash format
+/// `hash_version`. Only the `ecdsa-p384-sha384:` prefix with 192 lowercase hex digits is
+/// accepted, with `r` in `[1, n - 1]` and `s` in `[1, n / 2]`. `Ok(false)` is a signature that
+/// does not verify; `Err` is a `fips` build whose provider does not offer the algorithm.
+pub fn try_verify_event_signature_ecdsa_p384(
+    event_hash: &str,
+    signature: &str,
+    verifying_key: &EcdsaP384VerifyingKey,
+    hash_version: u8,
+) -> Result<bool, BackendError> {
+    let Some(signature) = signature
+        .strip_prefix(ecdsa_p384::PREFIX)
+        .and_then(decode_lower_hex::<{ ecdsa_p384::SIGNATURE_LENGTH }>)
+    else {
+        return Ok(false);
+    };
+    let message = signed_message(event_hash, hash_version);
+    ecdsa_p384::verify(verifying_key, &message, &signature)
+}
+
+/// [`try_verify_event_signature_ecdsa_p384`] with a backend that cannot check counted as a
+/// signature that does not verify.
+pub fn verify_event_signature_ecdsa_p384(
+    event_hash: &str,
+    signature: &str,
+    verifying_key: &EcdsaP384VerifyingKey,
+    hash_version: u8,
+) -> bool {
+    try_verify_event_signature_ecdsa_p384(event_hash, signature, verifying_key, hash_version)
+        .unwrap_or(false)
+}
+
 /// Sign an event hash using Ed25519 asymmetric cryptography.
 ///
 /// # Panics
@@ -509,10 +670,7 @@ pub fn try_verify_event_signature_ed25519(
     else {
         return Ok(false);
     };
-    let message = match hash_version {
-        1 => event_hash.as_bytes().to_vec(),
-        _ => [SIGNATURE_DOMAIN, event_hash.as_bytes()].concat(),
-    };
+    let message = signed_message(event_hash, hash_version);
     backend::ed25519_verify(public_key_bytes, &message, &sig_bytes)
 }
 
@@ -1157,7 +1315,7 @@ fn parse_iso8601_nanos(s: &str) -> Option<u64> {
 #[derive(Clone)]
 pub struct InMemoryLedger {
     events: Arc<Mutex<Vec<Arc<AuditEvent>>>>,
-    signing_key: Option<Arc<ed25519_dalek::SigningKey>>,
+    signing_key: Option<Arc<SigningKey>>,
     /// Random per-instance identity bound into every `event_id`, so two ledgers (or one ledger
     /// across a restart) never produce interchangeable events.
     ledger_id: Arc<str>,
@@ -1182,10 +1340,11 @@ impl InMemoryLedger {
         Self::default()
     }
 
-    /// Construct a ledger that signs the hash of every event it appends.
-    pub fn with_signing_key(signing_key: ed25519_dalek::SigningKey) -> Self {
+    /// Construct a ledger that signs the hash of every event it appends. The key is an
+    /// `ed25519_dalek::SigningKey`, an [`EcdsaP384SigningKey`] or a [`SigningKey`].
+    pub fn with_signing_key(signing_key: impl Into<SigningKey>) -> Self {
         Self {
-            signing_key: Some(Arc::new(signing_key)),
+            signing_key: Some(Arc::new(signing_key.into())),
             ..Self::default()
         }
     }
@@ -1250,7 +1409,7 @@ impl AuditLedgerWriter for InMemoryLedger {
         let signature = self
             .signing_key
             .as_deref()
-            .map(|key| try_sign_event_hash(key, &event_hash))
+            .map(|key| key.try_sign_event_hash(&event_hash))
             .transpose()?;
 
         let event = Arc::new(AuditEvent {
@@ -1473,12 +1632,9 @@ impl<'a> ChainVerifier<'a> {
         if let Some(key) = &self.policy.verifying_key {
             let signed = match event.signature.as_deref() {
                 None => Ok(false),
-                Some(signature) => try_verify_event_signature_ed25519(
-                    &event.event_hash,
-                    signature,
-                    key.as_bytes(),
-                    event.hash_version,
-                ),
+                Some(signature) => {
+                    key.try_verify_event_signature(&event.event_hash, signature, event.hash_version)
+                }
             };
             let detail = match signed {
                 Ok(true) => None,
@@ -1486,7 +1642,11 @@ impl<'a> ChainVerifier<'a> {
                 // The signature could not be checked at all. That is a failure of this
                 // sequence, never a pass: the detail says why so it is not read as forgery.
                 Err(error) => Some(format!(
-                    "signature at sequence {seq} was not checked: Ed25519 is {error}"
+                    "signature at sequence {seq} was not checked: {} is {error}",
+                    match key {
+                        VerifyingKey::Ed25519(_) => "Ed25519",
+                        VerifyingKey::EcdsaP384(_) => "ECDSA P-384",
+                    }
                 )),
             };
             if let Some(detail) = detail {
