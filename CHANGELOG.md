@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.13] - 2026-12-06
+
 ### Added
 - **Signature scheme `ecdsa-p384-sha384`: ECDSA over NIST P-384 with SHA-384.** A third scheme beside
   HMAC-SHA256 and Ed25519, for hosts whose OpenSSL provider does not offer Ed25519 (the RHEL 9 FIPS

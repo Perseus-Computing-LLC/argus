@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "argus-ledger"
-version = "0.1.0a12"
+version = "0.1.0a13"
 description = "Tamper-evident append-only SHA-256 provenance and audit ledger for autonomous agents."
 readme = "README.md"
 authors = [
@@ -26,7 +26,7 @@ dependencies = ["pydantic>=2", "cryptography>=42"]
 
 [project.optional-dependencies]
 # Prebuilt Rust chain verifier extension (optional; pure-Python verifier works everywhere).
-native = ["argus-ledger-native==0.1.0a12"]
+native = ["argus-ledger-native==0.1.0a13"]
 
 [project.urls]
 Homepage = "https://telarch.ai/argus"
