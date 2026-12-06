@@ -536,3 +536,86 @@ fn a_requirement_value_that_is_not_utf8_turns_the_check_on() {
     let (code, _, stderr) = run_with_requirement(None, &["--json", path.to_str().unwrap()]);
     assert_eq!(code, Some(0), "{stderr}");
 }
+
+/// The characters Python's `str.strip()` removes include U+001C to U+001F; `argus_ledger.fips`
+/// reads the variable with it, so the two must agree on a value padded with them.
+#[test]
+fn a_requirement_value_is_trimmed_the_way_the_python_package_trims_it() {
+    for off in ["\u{1c}", "\u{1f}0", "off\u{1d}", " \u{1e}\tNo\u{a0}\n"] {
+        let (code, _, stderr) =
+            run_with_requirement(Some(std::ffi::OsStr::new(off)), &["--crypto-info"]);
+        assert_eq!(code, Some(0), "{off:?}: {stderr}");
+    }
+    // Control: a character neither side trims leaves the value unrecognised, which is "on".
+    let (code, _, stderr) =
+        run_with_requirement(Some(std::ffi::OsStr::new("\u{feff}0")), &["--crypto-info"]);
+    assert_eq!(code, Some(exit_under_requirement()), "{stderr}");
+}
+
+/// An OpenSSL configuration that requires FIPS while loading only the default provider: OpenSSL
+/// then has no SHA-256 to give.
+const NO_SHA256_CNF: &str = "\
+openssl_conf = openssl_init
+
+[openssl_init]
+providers = provider_sect
+alg_section = evp_properties
+
+[provider_sect]
+default = default_sect
+
+[default_sect]
+activate = 1
+
+[evp_properties]
+default_properties = fips=yes
+";
+
+/// A real process, nothing stubbed. The `fips` build says it cannot hash and exits 2, as text
+/// and as one JSON document; the default build does not use OpenSSL and verifies as usual.
+#[test]
+fn a_build_that_cannot_hash_says_so_and_exits_2() {
+    let path = scratch("cli_no_sha256");
+    two_good_events(&path);
+    let config = path.with_file_name("no-sha256.cnf");
+    std::fs::write(&config, NO_SHA256_CNF).unwrap();
+    let run_without_sha256 = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_argus-verify"))
+            .args(args)
+            .env_remove("ARGUS_REQUIRE_FIPS")
+            .env("OPENSSL_CONF", &config)
+            .output()
+            .expect("spawn argus-verify");
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let ledger = path.to_str().unwrap();
+
+    let (code, stdout, stderr) = run_without_sha256(&[ledger]);
+    let (json_code, json_stdout, json_stderr) = run_without_sha256(&["--json", ledger]);
+    if cfg!(feature = "fips") {
+        assert_eq!(code, Some(2), "{stdout} {stderr}");
+        assert!(stderr.contains("cannot compute SHA-256"), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        assert_eq!(json_code, Some(2), "{json_stdout} {json_stderr}");
+        let report: serde_json::Value = serde_json::from_str(json_stdout.trim()).unwrap();
+        assert_eq!(report["valid"], false, "{json_stdout}");
+        assert!(
+            report["error"]
+                .as_str()
+                .unwrap()
+                .contains("cannot compute SHA-256"),
+            "{json_stdout}"
+        );
+        assert!(!json_stderr.contains("panicked"), "{json_stderr}");
+    } else {
+        assert_eq!(code, Some(0), "{stdout} {stderr}");
+        assert_eq!(json_code, Some(0), "{json_stdout} {json_stderr}");
+    }
+    // Control: the same binary and ledger without that configuration verify.
+    let (code, _, stderr) = run_with_requirement(None, &["--json", ledger]);
+    assert_eq!(code, Some(0), "{stderr}");
+}

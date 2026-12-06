@@ -17,6 +17,35 @@ from argus_ledger import _native, fips
 ENV = fips.REQUIRE_FIPS_ENV
 
 
+_NO_SHA256_CNF = """\
+openssl_conf = openssl_init
+
+[openssl_init]
+providers = provider_sect
+alg_section = evp_properties
+
+[provider_sect]
+default = default_sect
+
+[default_sect]
+activate = 1
+
+[evp_properties]
+default_properties = fips=yes
+"""
+
+_NO_SHA256_CHILD = """
+import json
+import argus_ledger_native as n
+backend = n.crypto_backend()["backend"]
+try:
+    out = ["ok", [], str(n.verify_lines([])["valid"])]
+except BaseException as e:
+    out = [type(e).__name__, [c.__name__ for c in type(e).__mro__], str(e)[:300]]
+print(json.dumps([backend] + out))
+"""
+
+
 def _fips_process(hashlib_mode: "int | None" = 1, cryptography_fips: "bool | None" = True):
     """Patch what this process reports about itself."""
     return mock.patch.multiple(
@@ -253,6 +282,37 @@ class NativeReportTest(unittest.TestCase):
         else:
             self.assertTrue(report["openssl_version"].startswith("OpenSSL 3"))
             self.assertEqual(report["fips_provider_active"], fips.native_allowed())
+
+    @unittest.skipUnless(_native.available(), "argus_ledger_native extension not built")
+    def test_an_extension_that_cannot_hash_raises_and_does_not_panic(self):
+        """A real process, nothing patched: OpenSSL is told to require FIPS while only its default
+        provider is loaded, so it has no SHA-256 to give. The ``fips`` extension raises RuntimeError
+        before it reads a line; the default extension does not use OpenSSL and verifies as usual."""
+        import json
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as folder:
+            config = os.path.join(folder, "no-sha256.cnf")
+            with open(config, "w", encoding="utf-8") as handle:
+                handle.write(_NO_SHA256_CNF)
+            done = subprocess.run(
+                [sys.executable, "-c", _NO_SHA256_CHILD],
+                env=dict(os.environ, OPENSSL_CONF=config),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        backend, kind, bases, text = json.loads(done.stdout.strip().splitlines()[-1])
+        if backend == "openssl":
+            self.assertEqual(kind, "RuntimeError", text)
+            self.assertIn("cannot compute SHA-256", text)
+            self.assertNotIn("PanicException", bases)
+        else:
+            self.assertEqual((kind, text), ("ok", "True"))
+        # Control: in this process, without that configuration, the same call returns a report.
+        self.assertTrue(_native._ext.verify_lines([])["valid"])
 
     def test_extension_without_the_report_counts_as_not_fips(self):
         class Old:

@@ -83,7 +83,8 @@ hashing, signing and verifying on their own (`argus_ledger.hasher`, `argus_ledge
 `proofweave`) do not read `ARGUS_REQUIRE_FIPS`. `argus-hook` and `argus-mcp` open a ledger, so the
 variable applies to them. `argus-hook` treats the refusal like any other failure to record: it
 prints one line to stderr and lets the tool call go on unrecorded, unless it runs with
-`--fail-closed`, which blocks the call.
+`--fail-closed`, which blocks the call when the event is a `PreToolUse` (the one event a hook can
+block).
 
 `argus_ledger.fips.status()` reports what the process sees without judging it.
 

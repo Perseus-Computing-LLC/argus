@@ -1,4 +1,4 @@
-"""Opt-in check that this process's cryptography runs in an OpenSSL FIPS provider.
+"""Opt-in check that OpenSSL in this process requires FIPS and computes under that requirement.
 
 Nothing here turns FIPS mode on, loads a provider, or changes which algorithms the ledger uses.
 The host decides that (on RHEL: ``fips-mode-setup --enable`` and a reboot). This module only looks
@@ -42,8 +42,8 @@ _OFF = ("", "0", "false", "no", "off")
 
 
 class FipsRequiredError(RuntimeError):
-    """FIPS was required and this process's cryptography is not running in a FIPS provider, or the
-    provider does not offer an algorithm the ledger was asked to use."""
+    """FIPS was required and this process does not pass the check in this module, or OpenSSL
+    does not offer, under that requirement, an algorithm the ledger was asked to use."""
 
 
 def required(flag: Optional[bool] = None) -> bool:

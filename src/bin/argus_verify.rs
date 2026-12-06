@@ -405,10 +405,21 @@ fn require_fips_from_env() -> bool {
     // `var_os`, not `var`: a value that is not valid UTF-8 is still a value, and turns the check on.
     std::env::var_os("ARGUS_REQUIRE_FIPS").is_some_and(|value| {
         !matches!(
-            value.to_string_lossy().trim().to_ascii_lowercase().as_str(),
+            value
+                .to_string_lossy()
+                .trim_matches(python_strips)
+                .to_ascii_lowercase()
+                .as_str(),
             "" | "0" | "false" | "no" | "off"
         )
     })
+}
+
+/// The characters Python's `str.strip()` removes, so this reads a value the way
+/// `argus_ledger.fips.required` does: Unicode white space plus the four ASCII separators
+/// U+001C to U+001F, which `char::is_whitespace` leaves out.
+fn python_strips(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
 fn load_anchor_file(file_path: &Path) -> Result<Vec<ChainAnchor>, String> {

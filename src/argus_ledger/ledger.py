@@ -542,11 +542,12 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         each append (or the append is refused).
 
         ``require_fips=True`` (or ``ARGUS_REQUIRE_FIPS=1`` when the argument is left at ``None``) refuses
-        to open, with :class:`argus_ledger.fips.FipsRequiredError`, unless this process's hashing and
-        signing run in an OpenSSL FIPS provider, and unless that provider offers Ed25519 when the ledger
-        uses it. Such a ledger verifies through the native extension only when the extension was built
-        against OpenSSL and reports the FIPS provider; otherwise it verifies in Python. See
-        :mod:`argus_ledger.fips`. Off by default, and nothing changes when it is off.
+        to open, with :class:`argus_ledger.fips.FipsRequiredError`, unless OpenSSL in this process
+        requires FIPS and computes SHA-256 under that requirement, and offers Ed25519 under it when the
+        ledger uses it (:mod:`argus_ledger.fips` says what the check can and cannot see). Such a
+        ledger verifies through the native extension only when the extension was built against OpenSSL
+        and reports the FIPS provider; otherwise it verifies in Python. Off by default, and nothing
+        changes when it is off.
 
         ``ledger_path`` is a ``str``, ``bytes`` (decoded with ``os.fsdecode``) or ``os.PathLike``, and not
         empty. Keys are bytes; a ``str`` key is refused with ``TypeError``. ``append()`` writes only to a
