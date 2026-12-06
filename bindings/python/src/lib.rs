@@ -7,8 +7,8 @@
 //! access and locking; this module owns the verdict.
 
 use argus_ledger::{
-    AuditEvent, ChainAnchor, ChainVerificationReport, ChainVerifier, LedgerError,
-    VerificationPolicy,
+    ecdsa_p384, AuditEvent, ChainAnchor, ChainVerificationReport, ChainVerifier,
+    EcdsaP384SigningKey, EcdsaP384VerifyingKey, LedgerError, VerificationPolicy, VerifyingKey,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -69,19 +69,28 @@ const INVALID_KEY_SENTINEL: [u8; 32] = [
 /// Verify an iterable of ledger lines (each one JSON record, blanks already removed). A line
 /// is a `str` or the stored `bytes`.
 ///
-/// `anchor` is `(sequence, event_hash)`; `verifying_key` is a raw 32-byte Ed25519 public key;
+/// `anchor` is `(sequence, event_hash)`; `verifying_key` is a public key in the form `scheme`
+/// calls for: a raw 32-byte Ed25519 key for `"ed25519"` (the default), a 97-byte uncompressed
+/// SEC1 P-384 point for `"ecdsa-p384-sha384"`. Signatures in another scheme fail.
 /// `legacy_timestamps_before` is the accept-as-historic cutoff (issue #14), already validated
 /// by the caller to be `>= 1` or `None`. Returns a dict with the `ChainVerificationReport`
 /// fields plus `failure_kind`.
 #[pyfunction]
-#[pyo3(signature = (lines, *, anchor=None, verifying_key=None, legacy_timestamps_before=None))]
+#[pyo3(signature = (lines, *, anchor=None, verifying_key=None, legacy_timestamps_before=None, scheme="ed25519"))]
 fn verify_lines<'py>(
     py: Python<'py>,
     lines: &Bound<'py, PyAny>,
     anchor: Option<(u64, String)>,
     verifying_key: Option<Vec<u8>>,
     legacy_timestamps_before: Option<u64>,
+    scheme: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
+    if scheme != "ed25519" && scheme != ecdsa_p384::SCHEME {
+        return Err(PyValueError::new_err(format!(
+            "unknown signature scheme {scheme:?}; expected \"ed25519\" or {:?}",
+            ecdsa_p384::SCHEME
+        )));
+    }
     if legacy_timestamps_before == Some(0) {
         return Err(PyValueError::new_err(
             "legacy_timestamps_before must be >= 1",
@@ -95,6 +104,10 @@ fn verify_lines<'py>(
     })?;
     let verifying_key = match verifying_key {
         None => None,
+        Some(bytes) if scheme == ecdsa_p384::SCHEME => Some(VerifyingKey::EcdsaP384(
+            EcdsaP384VerifyingKey::from_sec1_bytes(&bytes)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?,
+        )),
         Some(bytes) => {
             let raw: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
                 PyValueError::new_err("verifying_key must be a 32-byte Ed25519 public key")
@@ -103,7 +116,7 @@ fn verify_lines<'py>(
                 ed25519_dalek::VerifyingKey::from_bytes(&INVALID_KEY_SENTINEL)
                     .expect("identity point is a valid compressed Edwards point")
             });
-            Some(vk)
+            Some(VerifyingKey::Ed25519(vk))
         }
     };
     let policy = VerificationPolicy {
@@ -165,7 +178,7 @@ fn crate_version() -> &'static str {
 /// Which cryptographic implementation this extension calls and what it reports: `backend`
 /// (`"rustcrypto"`, or `"openssl"` when built with the `fips` feature), `openssl_version`,
 /// `fips_enabled` (OpenSSL's default properties require FIPS), `sha256_provider`,
-/// `ed25519_available`, and `fips_provider_active` (the three together: an OpenSSL build, FIPS
+/// `ed25519_available`, `ecdsa_p384_available`, and `fips_provider_active` (the three together: an OpenSSL build, FIPS
 /// required, and the provider named `fips` answering for SHA-256).
 #[pyfunction]
 fn crypto_backend(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
@@ -176,12 +189,59 @@ fn crypto_backend(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     out.set_item("fips_enabled", info.fips_enabled)?;
     out.set_item("sha256_provider", info.sha256_provider.as_deref())?;
     out.set_item("ed25519_available", info.ed25519_available)?;
+    out.set_item("ecdsa_p384_available", info.ecdsa_p384_available)?;
     out.set_item("fips_provider_active", info.fips_provider_active())?;
     Ok(out)
 }
 
+/// The signature schemes `verify_lines` can check.
+#[pyfunction]
+fn signature_schemes() -> Vec<&'static str> {
+    vec!["ed25519", ecdsa_p384::SCHEME]
+}
+
+fn pem_text(pem: &[u8]) -> PyResult<&str> {
+    std::str::from_utf8(pem).map_err(|_| PyValueError::new_err("a PEM key is ASCII text"))
+}
+
+/// `ecdsa-p384-sha384` signature of a format-2 event hash under an unencrypted PEM PKCS#8
+/// private key, made by this build's backend.
+#[pyfunction]
+fn sign_event_hash_ecdsa_p384(event_hash: &str, private_key_pem: &[u8]) -> PyResult<String> {
+    let key = EcdsaP384SigningKey::from_pkcs8_pem(pem_text(private_key_pem)?)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    argus_ledger::try_sign_event_hash_ecdsa_p384(&key, event_hash)
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+}
+
+/// The 97-byte uncompressed SEC1 public point of an unencrypted PEM PKCS#8 P-384 private key.
+#[pyfunction]
+fn ecdsa_p384_public_key<'py>(
+    py: Python<'py>,
+    private_key_pem: &[u8],
+) -> PyResult<Bound<'py, PyBytes>> {
+    let key = EcdsaP384SigningKey::from_pkcs8_pem(pem_text(private_key_pem)?)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(PyBytes::new(py, key.verifying_key().as_sec1_bytes()))
+}
+
+/// The 97-byte uncompressed SEC1 point in a PEM SubjectPublicKeyInfo for a P-384 key.
+#[pyfunction]
+fn ecdsa_p384_public_key_from_pem<'py>(
+    py: Python<'py>,
+    public_key_pem: &[u8],
+) -> PyResult<Bound<'py, PyBytes>> {
+    let key = EcdsaP384VerifyingKey::from_spki_pem(pem_text(public_key_pem)?)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(PyBytes::new(py, key.as_sec1_bytes()))
+}
+
 #[pymodule]
 fn argus_ledger_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(signature_schemes, m)?)?;
+    m.add_function(wrap_pyfunction!(sign_event_hash_ecdsa_p384, m)?)?;
+    m.add_function(wrap_pyfunction!(ecdsa_p384_public_key, m)?)?;
+    m.add_function(wrap_pyfunction!(ecdsa_p384_public_key_from_pem, m)?)?;
     m.add_function(wrap_pyfunction!(crypto_backend, m)?)?;
     m.add_function(wrap_pyfunction!(verify_lines, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_json_line, m)?)?;

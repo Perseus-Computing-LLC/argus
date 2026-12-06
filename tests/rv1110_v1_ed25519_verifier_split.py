@@ -25,13 +25,18 @@ import json
 
 import pytest
 
-from argus_ledger import AppendOnlyLedger, GENESIS_PREV_HASH, _native
+from argus_ledger import AppendOnlyLedger, GENESIS_PREV_HASH, _native, fips
 from argus_ledger.hasher import compute_event_hash, ed25519_public_key, sign_event_hash_ed25519
 
 needs_native = pytest.mark.skipif(not _native.available(), reason="argus_ledger_native extension not installed")
+needs_ed25519 = pytest.mark.skipif(
+    not fips.ed25519_available(), reason="the active OpenSSL provider does not offer Ed25519"
+)
 
 SEED = bytes(range(32))
-PUBLIC_KEY = ed25519_public_key(SEED)
+# Derived only where the provider offers Ed25519. A FIPS provider that leaves it out raises
+# here, and at import time that stopped pytest from collecting this file at all.
+PUBLIC_KEY = ed25519_public_key(SEED) if fips.ed25519_available() else None
 
 
 def _legacy_record(sequence, prev_hash, signed=True):
@@ -68,12 +73,14 @@ def _both(ledger, monkeypatch):
     return python, native
 
 
+@needs_ed25519
 def test_control_python_verifier_accepts_signed_format_1_ledger(tmp_path, monkeypatch):
     monkeypatch.setenv("ARGUS_LEDGER_PURE_PYTHON", "1")
     report = _legacy_ledger(tmp_path, verify_key=PUBLIC_KEY).verify_chain()
     assert report.valid and report.legacy_events == 2
 
 
+@needs_ed25519
 def test_control_python_verifier_rejects_a_wrong_key(tmp_path, monkeypatch):
     monkeypatch.setenv("ARGUS_LEDGER_PURE_PYTHON", "1")
     other = ed25519_public_key(bytes(range(1, 33)))
@@ -88,6 +95,7 @@ def test_control_unkeyed_format_1_ledger_gets_one_verdict(tmp_path, monkeypatch)
     assert python.legacy_events == native.legacy_events == 2
 
 
+@needs_ed25519
 @needs_native
 def test_signed_format_1_ledger_gets_one_verdict(tmp_path, monkeypatch):
     python, native = _both(_legacy_ledger(tmp_path, verify_key=PUBLIC_KEY), monkeypatch)

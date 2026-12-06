@@ -20,12 +20,20 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 from . import _native
 from . import fips as _fips
 from .hasher import (
+    ECDSA_P384_SCHEME,
+    SIGNATURE_SCHEMES,
+    _ecdsa_p384_private_key_object,
+    _ecdsa_p384_public_from_private,
+    _ecdsa_p384_sign_with,
+    _signed_message,
     compute_event_hash,
+    ecdsa_p384_public_key_bytes,
     ed25519_public_key,
     sign_event_hash,
     sign_event_hash_ed25519,
     verify_event,
     verify_signature,
+    verify_signature_ecdsa_p384,
     verify_signature_ed25519,
 )
 from .models import CURRENT_HASH_VERSION, AuditEvent, ChainAnchor, ChainVerificationReport, GENESIS_PREV_HASH
@@ -525,6 +533,7 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         use_ed25519: bool = False,
         verify_key: Optional[bytes] = None,
         require_fips: Optional[bool] = None,
+        signature_scheme: Optional[str] = None,
     ) -> None:
         """``signing_key``: when set, every event is signed, with HMAC-SHA256 under this secret or, with
         ``use_ed25519=True``, with Ed25519 under this 32-byte private seed; verification then fails for an
@@ -534,6 +543,16 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         ``verify_key``: a 32-byte Ed25519 public key, to check an Ed25519-signed ledger without its private
         key. Such a ledger checks Ed25519 signatures only and cannot append. Never pass a public key as
         ``signing_key``: that is an HMAC secret, and anyone who knows the public key could sign with it.
+
+        ``signature_scheme`` names the scheme outright: ``"hmac"``, ``"ed25519"`` or
+        ``"ecdsa-p384-sha384"``. Left at ``None``, the scheme follows from the other arguments as it
+        always has (HMAC for a ``signing_key``, Ed25519 with ``use_ed25519=True`` or a ``verify_key``).
+        With ``"ecdsa-p384-sha384"`` (ECDSA over NIST P-384 with SHA-384), ``signing_key`` is an
+        unencrypted PEM PKCS#8 private key (``-----BEGIN PRIVATE KEY-----``) and ``verify_key`` is the
+        public key as a PEM SubjectPublicKeyInfo (``-----BEGIN PUBLIC KEY-----``) or as the 97-byte
+        uncompressed SEC1 point. A key on another curve, a compressed point, a point off the curve, or
+        a public key given as ``signing_key`` is refused when the ledger is opened. This is the
+        asymmetric scheme a FIPS provider that leaves Ed25519 out still offers.
 
         ``require_signature=True`` refuses to open without a key. Constructing a ledger creates nothing:
         the file and its missing directories are created owner-only (0600 and 0700) by the first ``append()``, so
@@ -545,8 +564,8 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         to open, with :class:`argus_ledger.fips.FipsRequiredError`, unless ``hashlib``'s OpenSSL
         requires FIPS and computes SHA-256 under that requirement, the ``cryptography`` package's
         OpenSSL (when that package is installed, whichever signature the ledger uses) reports FIPS
-        mode too, and Ed25519 is offered under it when the ledger uses it (:mod:`argus_ledger.fips`
-        says what the check can and cannot see). Such a
+        mode too, and Ed25519 or ECDSA P-384 is offered under it when the ledger uses it
+        (:mod:`argus_ledger.fips` says what the check can and cannot see). Such a
         ledger verifies through the native extension only when the extension was built against OpenSSL
         and reports the FIPS provider; otherwise it verifies in Python. Off by default, and nothing
         changes when it is off.
@@ -557,28 +576,74 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         """
         signing_key = _key_bytes("signing_key", signing_key)
         verify_key = _key_bytes("verify_key", verify_key)
+        if signature_scheme is not None and signature_scheme not in SIGNATURE_SCHEMES:
+            raise ValueError(
+                f"unknown signature_scheme {signature_scheme!r}; expected one of {SIGNATURE_SCHEMES}"
+            )
         if signing_key is not None and verify_key is not None:
-            raise ValueError("pass signing_key (to sign) or verify_key (to check Ed25519 signatures), not both")
+            raise ValueError("pass signing_key (to sign) or verify_key (to check signatures), not both")
         if require_signature and not (signing_key or verify_key):
             raise ValueError("require_signature=True needs a signing_key or a verify_key")
-        if signing_key is not None and len(signing_key) < 16:
-            raise ValueError("signing_key must be at least 16 bytes")
-        if use_ed25519:
-            if signing_key is None or len(signing_key) != 32:
-                raise ValueError("use_ed25519=True requires a 32-byte Ed25519 seed/private key")
-        if verify_key is not None and len(verify_key) != 32:
-            raise ValueError("verify_key must be a 32-byte Ed25519 public key")
+        if signature_scheme is not None and signing_key is None and verify_key is None:
+            raise ValueError(f"signature_scheme={signature_scheme!r} needs a signing_key or a verify_key")
+        if use_ed25519 and signature_scheme not in (None, "ed25519"):
+            raise ValueError(f"use_ed25519=True contradicts signature_scheme={signature_scheme!r}")
+        if signature_scheme == "hmac" and verify_key is not None:
+            raise ValueError("an HMAC ledger has no verify_key: it checks signatures with its signing_key")
+        ecdsa_p384 = signature_scheme == ECDSA_P384_SCHEME
+        use_ed25519 = use_ed25519 or (signature_scheme == "ed25519" and signing_key is not None)
+        self._ecdsa_p384_private_key: Any = None
+        ecdsa_p384_public: Optional[bytes] = None
+        if ecdsa_p384:
+            # Before the FIPS check and before any key is parsed: a host whose provider has no
+            # P-384 should say so, not report a key it could not load.
+            self._require_fips = _fips.required(require_fips)
+            if self._require_fips:
+                _fips.check(ecdsa_p384=True)
+            if signing_key is not None:
+                self._ecdsa_p384_private_key = _ecdsa_p384_private_key_object(signing_key)
+                ecdsa_p384_public = _ecdsa_p384_public_from_private(self._ecdsa_p384_private_key)
+            else:
+                ecdsa_p384_public = ecdsa_p384_public_key_bytes(verify_key)
+        else:
+            if signing_key is not None and len(signing_key) < 16:
+                raise ValueError("signing_key must be at least 16 bytes")
+            if signing_key is not None and signing_key.lstrip(b" \t\r\n").startswith(b"-----BEGIN PUBLIC KEY-----"):
+                # An HMAC keyed with a public key, or an Ed25519 seed read from one, is a
+                # signature anyone can make.
+                raise ValueError(
+                    "signing_key is a PEM public key, which is not a secret; to check ECDSA P-384 "
+                    "signatures pass it as verify_key with signature_scheme='ecdsa-p384-sha384'"
+                )
+            if use_ed25519:
+                if signing_key is None or len(signing_key) != 32:
+                    raise ValueError("use_ed25519=True requires a 32-byte Ed25519 seed/private key")
+            if verify_key is not None and len(verify_key) != 32:
+                raise ValueError(
+                    "verify_key must be a 32-byte Ed25519 public key (for an ECDSA P-384 public key, "
+                    "pass signature_scheme='ecdsa-p384-sha384')"
+                )
+            self._require_fips = _fips.required(require_fips)
+            if self._require_fips:
+                _fips.check(ed25519=use_ed25519 or verify_key is not None)
         self._key = signing_key
         self._use_ed25519 = use_ed25519
         self._signed = signing_key is not None or verify_key is not None
-        self._require_fips = _fips.required(require_fips)
-        uses_ed25519 = use_ed25519 or verify_key is not None
-        if self._require_fips:
-            _fips.check(ed25519=uses_ed25519)
+        # The scheme this ledger signs with and checks: None for an unsigned ledger.
+        self._scheme: Optional[str] = None
+        if ecdsa_p384:
+            self._scheme = ECDSA_P384_SCHEME
+        elif use_ed25519 or verify_key is not None:
+            self._scheme = "ed25519"
+        elif signing_key is not None:
+            self._scheme = "hmac"
         # Derived once: verification then needs one signature check per event, not a key derivation.
         self._ed25519_public_key = (
-            ed25519_public_key(signing_key) if use_ed25519 and signing_key is not None else verify_key
+            None
+            if ecdsa_p384
+            else (ed25519_public_key(signing_key) if use_ed25519 and signing_key is not None else verify_key)
         )
+        self._ecdsa_p384_public_key = ecdsa_p384_public
         self.ledger_path = _ledger_path(ledger_path)
         # Like the Rust FileLedger::open (which resets the mode to 0600, best effort), records already
         # in the file are kept owner-only: group/other bits are cleared, owner bits are left alone.
@@ -694,7 +759,7 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         payload: Dict[str, Any],
         event_id: Optional[str] = None,
     ) -> AuditEvent:
-        if self._key is None and self._ed25519_public_key is not None:
+        if self._key is None and (self._ed25519_public_key is not None or self._ecdsa_p384_public_key is not None):
             raise PermissionError("this ledger was opened with verify_key: it can check signatures but not append")
         # Same gates as the Rust writer, before anything is locked or written. A caller's event_id
         # follows the actor grammar; the Rust writer always generates its own.
@@ -778,7 +843,11 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
             )
 
             if self._key:
-                if self._use_ed25519:
+                if self._ecdsa_p384_private_key is not None:
+                    sig = _ecdsa_p384_sign_with(
+                        self._ecdsa_p384_private_key, _signed_message(event_hash, CURRENT_HASH_VERSION)
+                    )
+                elif self._use_ed25519:
                     sig = sign_event_hash_ed25519(event_hash, self._key, hash_version=CURRENT_HASH_VERSION)
                 else:
                     sig = sign_event_hash(event_hash, self._key, hash_version=CURRENT_HASH_VERSION)
@@ -968,8 +1037,11 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         out = _native.verify_lines(
             self._iter_lines(),
             anchor=(anchor.sequence, anchor.event_hash) if anchor is not None and not anchor_out_of_range else None,
-            verifying_key=self._ed25519_public_key,
+            verifying_key=(
+                self._ecdsa_p384_public_key if self._scheme == ECDSA_P384_SCHEME else self._ed25519_public_key
+            ),
             legacy_timestamps_before=legacy_timestamps_before,
+            scheme=ECDSA_P384_SCHEME if self._scheme == ECDSA_P384_SCHEME else "ed25519",
         )
         if anchor is not None and anchor_out_of_range and out["valid"]:
             out = dict(out)
@@ -1014,15 +1086,24 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
             yield event
 
     def _signature_valid(self, event: AuditEvent) -> bool:
+        if self._ecdsa_p384_public_key is not None:
+            return verify_signature_ecdsa_p384(event, self._ecdsa_p384_public_key)
         if self._ed25519_public_key is not None:
             return verify_signature_ed25519(event, self._ed25519_public_key)
         assert self._key is not None
         return verify_signature(event, self._key, scheme="hmac")
 
     def _signature_error(self, event: AuditEvent, position: int) -> str:
-        if self._ed25519_public_key is None and (event.signature or "").startswith("ed25519:"):
-            return (f"Ed25519 signature at sequence {position}, but this ledger checks HMAC signatures; "
+        signature = event.signature if isinstance(event.signature, str) else ""
+        if self._scheme != "ed25519" and signature.startswith("ed25519:"):
+            checks = "HMAC" if self._scheme == "hmac" else self._scheme
+            return (f"Ed25519 signature at sequence {position}, but this ledger checks {checks} signatures; "
                     "open it with verify_key=<Ed25519 public key> to check Ed25519 signatures")
+        if self._scheme != ECDSA_P384_SCHEME and signature.startswith(ECDSA_P384_SCHEME + ":"):
+            checks = "HMAC" if self._scheme == "hmac" else "Ed25519"
+            return (f"ECDSA P-384 signature at sequence {position}, but this ledger checks {checks} "
+                    "signatures; open it with verify_key=<P-384 public key> and "
+                    "signature_scheme='ecdsa-p384-sha384' to check it")
         return f"Missing or invalid signature at sequence {position}"
 
     def verify_chain(
@@ -1092,11 +1173,13 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         # One verifier in two languages (issue #15): with the argus_ledger_native extension
         # present, the Rust ChainVerifier produces the verdict. HMAC-signed ledgers stay here
         # because the Rust crate has no HMAC scheme; ARGUS_LEDGER_PURE_PYTHON=1 opts out.
-        hmac_signed = self._key is not None and not self._use_ed25519
+        hmac_signed = self._scheme == "hmac"
+        # An extension from before ECDSA P-384 cannot check that scheme; the Python loop can.
+        scheme_ok = self._scheme != ECDSA_P384_SCHEME or _native.supports_scheme(ECDSA_P384_SCHEME)
         # A ledger that requires FIPS uses the extension only if the extension itself runs in the
         # FIPS provider; a default build computes SHA-256 and Ed25519 in Rust, outside any provider.
         native_ok = _native.enabled() and (not self._require_fips or _fips.native_allowed())
-        if native_ok and not hmac_signed:
+        if native_ok and scheme_ok and not hmac_signed:
             try:
                 return self._verify_chain_native(anchor, legacy_timestamps_before, now_ts)
             except LedgerCorruptionError as exc:

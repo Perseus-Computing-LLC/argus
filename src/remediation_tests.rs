@@ -144,7 +144,7 @@ fn f3_signed_ledger_rejects_stripped_forged_and_foreign_signatures() {
     let ev = ledger.append("tool.exec", "worker_1", "{}").unwrap();
     assert!(ev.signature.is_some(), "append signs");
     let policy = VerificationPolicy {
-        verifying_key: Some(key.verifying_key()),
+        verifying_key: Some(key.verifying_key().into()),
         ..Default::default()
     };
     assert!(ledger.verify_chain_with(&policy).unwrap().valid);

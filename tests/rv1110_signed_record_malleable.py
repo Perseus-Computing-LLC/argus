@@ -18,19 +18,61 @@ duplicate keys in what it writes (src/lib.rs:576-614); the verifiers do not hold
 """
 import pytest
 
-from argus_ledger import AppendOnlyLedger
-from argus_ledger.hasher import ed25519_public_key
+from argus_ledger import AppendOnlyLedger, fips
+from argus_ledger.hasher import ECDSA_P384_SCHEME, ecdsa_p384_public_key, ed25519_public_key
 
 HMAC_KEY = b"argus-review-hmac-key-0123456789"
 ED25519_SEED = bytes(range(32))
+# The private scalar of RFC 6979 appendix A.2.6: a published test value, not a secret.
+ECDSA_P384_SCALAR = 0x6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5
 
-SCHEMES = {
-    "hmac": ({"signing_key": HMAC_KEY}, {"signing_key": HMAC_KEY}),
-    "ed25519": (
+
+def _ecdsa_p384_key_pem():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    return ec.derive_private_key(ECDSA_P384_SCALAR, ec.SECP384R1()).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+
+
+def _hmac():
+    return {"signing_key": HMAC_KEY}, {"signing_key": HMAC_KEY}
+
+
+def _ed25519():
+    return (
         {"signing_key": ED25519_SEED, "use_ed25519": True},
         {"verify_key": ed25519_public_key(ED25519_SEED)},
-    ),
-}
+    )
+
+
+def _ecdsa_p384():
+    key = _ecdsa_p384_key_pem()
+    return (
+        {"signing_key": key, "signature_scheme": ECDSA_P384_SCHEME},
+        {"verify_key": ecdsa_p384_public_key(key), "signature_scheme": ECDSA_P384_SCHEME},
+    )
+
+
+# The keys are derived when a test runs, not when the module is imported: a FIPS provider that
+# leaves Ed25519 out cannot derive that public key, and a failure here would stop pytest from
+# collecting the whole file. There the Ed25519 cases are skipped and the others still run.
+_BUILDERS = {"hmac": _hmac, "ed25519": _ed25519, ECDSA_P384_SCHEME: _ecdsa_p384}
+_AVAILABLE = {"hmac": lambda: True, "ed25519": fips.ed25519_available, ECDSA_P384_SCHEME: fips.ecdsa_p384_available}
+
+
+class _Schemes:
+    def __iter__(self):
+        return iter(_BUILDERS)
+
+    def __getitem__(self, scheme):
+        if not _AVAILABLE[scheme]():
+            pytest.skip(f"the active OpenSSL provider does not offer {scheme}")
+        return _BUILDERS[scheme]()
+
+
+SCHEMES = _Schemes()
 
 EDITS = {
     "extra_member": lambda line: line[:-1] + ',"approved_by":"ciso"}',

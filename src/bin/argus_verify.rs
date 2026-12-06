@@ -20,6 +20,7 @@ use std::os::unix::io::AsRawFd;
 
 use argus_ledger::{
     ChainAnchor, ChainVerificationReport, LedgerError, RecordLines, VerificationPolicy,
+    VerifyingKey,
 };
 
 fn print_help() {
@@ -33,7 +34,15 @@ ARGS:
     <LEDGER_FILE>    Path to Argus audit.jsonl (or set ARGUS_LEDGER_PATH / ARGUS_AUDIT_PATH)
 
 OPTIONS:
-    --verifying-key <PATH>  Require valid Ed25519 signatures from the 32-byte raw or 64-char hex key at PATH
+    --verifying-key <PATH>  Require a valid signature on every record, checked with the public
+                            key at PATH: an Ed25519 key (32 raw bytes or 64 hex characters), or
+                            an ECDSA P-384 key as a PEM SubjectPublicKeyInfo
+                            (-----BEGIN PUBLIC KEY-----, what `openssl pkey -pubout` writes)
+    --signature-scheme <SCHEME>
+                            The scheme --verifying-key is for: ed25519 or ecdsa-p384-sha384.
+                            Without it, a PEM public key means ecdsa-p384-sha384 and anything
+                            else ed25519. A key file in the other scheme's form is refused.
+                            Signatures in any scheme but this one fail verification.
     --anchor <SEQ>:<HASH>   Verify the chain witnesses a known sequence and event hash (repeatable)
     --anchor-file <PATH>    Verify the chain witnesses checkpoints from an external anchor file (non-empty)
     --legacy-timestamps-before <SEQ>
@@ -182,7 +191,22 @@ fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-fn load_verifying_key(path: &Path) -> Result<ed25519_dalek::VerifyingKey, String> {
+/// The signature scheme named by `--signature-scheme`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scheme {
+    Ed25519,
+    EcdsaP384,
+}
+
+fn parse_scheme(name: &str) -> Option<Scheme> {
+    match name {
+        "ed25519" => Some(Scheme::Ed25519),
+        argus_ledger::ecdsa_p384::SCHEME => Some(Scheme::EcdsaP384),
+        _ => None,
+    }
+}
+
+fn load_verifying_key(path: &Path, scheme: Option<Scheme>) -> Result<VerifyingKey, String> {
     let file = open_regular_readonly(path).map_err(|(_, msg)| msg)?;
     let mut buf = Vec::new();
     file.take(1025)
@@ -190,7 +214,35 @@ fn load_verifying_key(path: &Path) -> Result<ed25519_dalek::VerifyingKey, String
         .map_err(|e| format!("failed to read verifying key {}: {e}", path.display()))?;
     if buf.len() > 1024 {
         return Err(format!(
-            "verifying key file {} is too large (expected 32 raw bytes or 64 hex chars)",
+            "verifying key file {} is too large (expected an Ed25519 key as 32 raw bytes or 64 \
+             hex chars, or a PEM P-384 public key)",
+            path.display()
+        ));
+    }
+    let is_pem = buf.trim_ascii_start().starts_with(b"-----BEGIN");
+    // The file's form picks the scheme only when the operator did not name one.
+    let scheme = scheme.unwrap_or(if is_pem {
+        Scheme::EcdsaP384
+    } else {
+        Scheme::Ed25519
+    });
+    if scheme == Scheme::EcdsaP384 {
+        let key = std::str::from_utf8(&buf)
+            .ok()
+            .filter(|_| is_pem)
+            .ok_or_else(|| {
+                LedgerError::InvalidInput(
+                    "expected a PEM SubjectPublicKeyInfo (-----BEGIN PUBLIC KEY-----)".to_string(),
+                )
+            })
+            .and_then(argus_ledger::EcdsaP384VerifyingKey::from_spki_pem)
+            .map_err(|e| format!("invalid ECDSA P-384 verifying key {}: {e}", path.display()))?;
+        return Ok(VerifyingKey::EcdsaP384(key));
+    }
+    if is_pem {
+        return Err(format!(
+            "verifying key {} is a PEM file, but --signature-scheme ed25519 takes 32 raw bytes \
+             or 64 hex characters",
             path.display()
         ));
     }
@@ -217,7 +269,7 @@ fn load_verifying_key(path: &Path) -> Result<ed25519_dalek::VerifyingKey, String
             path.display()
         ));
     }
-    Ok(key)
+    Ok(VerifyingKey::Ed25519(key))
 }
 
 /// Why one pass did not end in a valid chain.
@@ -395,6 +447,7 @@ fn crypto_info_json() -> serde_json::Value {
         "fips_enabled": info.fips_enabled,
         "sha256_provider": info.sha256_provider,
         "ed25519_available": info.ed25519_available,
+        "ecdsa_p384_available": info.ecdsa_p384_available,
         "fips_provider_active": info.fips_provider_active(),
     })
 }
@@ -477,6 +530,7 @@ fn main() {
     let mut cli_anchors: Vec<ChainAnchor> = Vec::new();
     let mut anchor_file_paths: Vec<PathBuf> = Vec::new();
     let mut verifying_key_path: Option<PathBuf> = None;
+    let mut signature_scheme: Option<Scheme> = None;
     let mut legacy_timestamps_before: Option<u64> = None;
     let mut require_fips = require_fips_from_env();
     let mut crypto_info = false;
@@ -530,6 +584,28 @@ fn main() {
                     std::process::exit(2);
                 }
                 verifying_key_path = Some(PathBuf::from(&args[i]));
+            }
+            "--signature-scheme" => {
+                i += 1;
+                if i >= args.len() {
+                    eprintln!("Error: --signature-scheme requires <SCHEME>");
+                    std::process::exit(2);
+                }
+                if signature_scheme.is_some() {
+                    eprintln!("Error: --signature-scheme may only be specified once");
+                    std::process::exit(2);
+                }
+                signature_scheme = match parse_scheme(&args[i]) {
+                    Some(scheme) => Some(scheme),
+                    None => {
+                        eprintln!(
+                            "Error: unknown signature scheme '{}'; expected ed25519 or {}",
+                            args[i],
+                            argus_ledger::ecdsa_p384::SCHEME
+                        );
+                        std::process::exit(2);
+                    }
+                };
             }
             "--anchor-file" => {
                 i += 1;
@@ -638,10 +714,15 @@ fn main() {
     };
 
     let verifying_key = match verifying_key_path.as_deref() {
-        Some(kp) => match load_verifying_key(kp) {
+        Some(kp) => match load_verifying_key(kp, signature_scheme) {
             Ok(vk) => Some(vk),
             Err(msg) => exit_usage(json_mode, &msg),
         },
+        // A scheme with no key would read as "signatures were checked" when none were.
+        None if signature_scheme.is_some() => exit_usage(
+            json_mode,
+            "--signature-scheme names the scheme of --verifying-key, which was not given",
+        ),
         None => None,
     };
 

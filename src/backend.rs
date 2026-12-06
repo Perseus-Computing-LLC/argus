@@ -1,10 +1,10 @@
-//! The primitives the ledger calls: SHA-256, Ed25519 over an event hash, and random bytes for a
-//! ledger identity.
+//! The primitives the ledger calls: SHA-256, Ed25519 and ECDSA P-384 / SHA-384 over an event
+//! hash, and random bytes for a ledger identity.
 //!
 //! Two implementations sit behind one interface, chosen at compile time:
 //!
-//! - **Default build:** RustCrypto `sha2`, `ed25519-dalek` and the OS random source (`getrandom`).
-//!   Nothing outside this crate's Rust dependencies is linked.
+//! - **Default build:** RustCrypto `sha2`, `ed25519-dalek`, `p384` and the OS random source
+//!   (`getrandom`). Nothing outside this crate's Rust dependencies is linked.
 //! - **`fips` feature:** every operation is a call into the system OpenSSL 3 `libcrypto` through
 //!   its EVP interface, which picks the implementation from whichever provider the host has made
 //!   the default. The library is linked dynamically and never vendored, so on a host in FIPS mode
@@ -16,7 +16,16 @@
 //! provider does not offer an algorithm, the `fips` build reports an error instead of computing
 //! the result some other way. Ed25519 is the case that matters today. `ed25519-dalek` stays a
 //! dependency of the `fips` build only for its key types, which appear in this crate's public
-//! API; no signature is made or checked by it there.
+//! API; no signature is made or checked by it there. `p384` is compiled into the `fips` build
+//! too (Cargo cannot drop a dependency when a feature is on) and nothing there calls it.
+//!
+//! ECDSA signatures cross this interface as 96 bytes, `r` then `s` (IEEE P1363), and public keys
+//! as the 97-byte uncompressed SEC1 point. The default build signs with the deterministic nonce
+//! of RFC 6979; OpenSSL draws a random nonce for each signature. Both verify everywhere, so the
+//! tests compare verdicts across builds and never signature bytes. In the `fips` build signing
+//! and verifying are `EVP_DigestSign` / `EVP_DigestVerify` with SHA-384, which is the call a
+//! provider answers; reading a key and deriving a public point from a private scalar use
+//! `libcrypto`'s EC functions. [`crate::ecdsa_p384`] applies the low-`s` rule on top of both.
 
 /// Why a backend operation did not produce a result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +63,9 @@ pub struct CryptoBackendInfo {
     pub sha256_provider: Option<String>,
     /// Whether the active provider offers Ed25519. Always true in the default build.
     pub ed25519_available: bool,
+    /// Whether the active provider offers ECDSA over P-384 with SHA-384. Always true in the
+    /// default build; in the `fips` build it is the result of checking a known signature.
+    pub ecdsa_p384_available: bool,
 }
 
 impl CryptoBackendInfo {
@@ -165,6 +177,53 @@ mod imp {
             .is_ok())
     }
 
+    pub fn ecdsa_p384_point_on_curve(point: &[u8; 97]) -> Result<bool, BackendError> {
+        Ok(p384::ecdsa::VerifyingKey::from_sec1_bytes(point).is_ok())
+    }
+
+    fn ecdsa_p384_signing_key(scalar: &[u8; 48]) -> Result<p384::ecdsa::SigningKey, BackendError> {
+        p384::ecdsa::SigningKey::from_slice(scalar).map_err(|_| {
+            BackendError::Failed("the private scalar is not in [1, n - 1]".to_string())
+        })
+    }
+
+    pub fn ecdsa_p384_public_key(scalar: &[u8; 48]) -> Result<[u8; 97], BackendError> {
+        let key = ecdsa_p384_signing_key(scalar)?;
+        let point = key.verifying_key().to_sec1_point(false);
+        <[u8; 97]>::try_from(point.as_bytes())
+            .map_err(|_| BackendError::Failed("the public point is not 97 bytes".to_string()))
+    }
+
+    pub fn ecdsa_p384_sign(
+        scalar: &[u8; 48],
+        _public_key: &[u8; 97],
+        message: &[u8],
+    ) -> Result<[u8; 96], BackendError> {
+        use p384::ecdsa::signature::Signer;
+        let key = ecdsa_p384_signing_key(scalar)?;
+        let signature: p384::ecdsa::Signature = key
+            .try_sign(message)
+            .map_err(|e| BackendError::Failed(e.to_string()))?;
+        <[u8; 96]>::try_from(&signature.to_bytes()[..])
+            .map_err(|_| BackendError::Failed("the signature is not 96 bytes".to_string()))
+    }
+
+    pub fn ecdsa_p384_verify(
+        public_key: &[u8; 97],
+        message: &[u8],
+        signature: &[u8; 96],
+    ) -> Result<bool, BackendError> {
+        use p384::ecdsa::signature::Verifier;
+        let Ok(key) = p384::ecdsa::VerifyingKey::from_sec1_bytes(public_key) else {
+            return Ok(false);
+        };
+        // Refuses r or s that is zero or not below the group order.
+        let Ok(signature) = p384::ecdsa::Signature::from_slice(signature) else {
+            return Ok(false);
+        };
+        Ok(key.verify(message, &signature).is_ok())
+    }
+
     pub fn self_check() -> Result<(), BackendError> {
         Ok(())
     }
@@ -176,6 +235,7 @@ mod imp {
             fips_enabled: false,
             sha256_provider: None,
             ed25519_available: true,
+            ecdsa_p384_available: true,
         }
     }
 }
@@ -183,9 +243,14 @@ mod imp {
 #[cfg(feature = "fips")]
 mod imp {
     use super::{has_small_order, BackendError, CryptoBackendInfo};
+    use openssl::bn::{BigNum, BigNumContext};
+    use openssl::ec::{EcGroup, EcKey, EcPoint, PointConversionForm};
+    use openssl::ecdsa::EcdsaSig;
     use openssl::hash::{Hasher, MessageDigest};
-    use openssl::pkey::{Id, PKey};
+    use openssl::nid::Nid;
+    use openssl::pkey::{Id, PKey, Public};
     use openssl::sign::{Signer, Verifier};
+    use std::cell::RefCell;
     use std::ffi::CStr;
     use std::os::raw::c_char;
     use std::sync::OnceLock;
@@ -289,6 +354,156 @@ mod imp {
         Ok(verifier.verify_oneshot(signature, message).unwrap_or(false))
     }
 
+    fn failed(error: openssl::error::ErrorStack) -> BackendError {
+        BackendError::Failed(error.to_string())
+    }
+
+    fn p384_unavailable() -> BackendError {
+        BackendError::Unavailable(
+            "the active OpenSSL provider does not offer ECDSA over P-384 with SHA-384".to_string(),
+        )
+    }
+
+    /// RFC 6979 appendix A.2.6: the P-384 public key, and its signature over "sample" with
+    /// SHA-384. Checking it tells an unavailable algorithm apart from a caller's bad input.
+    const P384_PROBE_PUBLIC_KEY: [u8; 97] = [
+        0x04, 0xec, 0x3a, 0x4e, 0x41, 0x5b, 0x4e, 0x19, 0xa4, 0x56, 0x86, 0x18, 0x02, 0x9f, 0x42,
+        0x7f, 0xa5, 0xda, 0x9a, 0x8b, 0xc4, 0xae, 0x92, 0xe0, 0x2e, 0x06, 0xaa, 0xe5, 0x28, 0x6b,
+        0x30, 0x0c, 0x64, 0xde, 0xf8, 0xf0, 0xea, 0x90, 0x55, 0x86, 0x60, 0x64, 0xa2, 0x54, 0x51,
+        0x54, 0x80, 0xbc, 0x13, 0x80, 0x15, 0xd9, 0xb7, 0x2d, 0x7d, 0x57, 0x24, 0x4e, 0xa8, 0xef,
+        0x9a, 0xc0, 0xc6, 0x21, 0x89, 0x67, 0x08, 0xa5, 0x93, 0x67, 0xf9, 0xdf, 0xb9, 0xf5, 0x4c,
+        0xa8, 0x4b, 0x3f, 0x1c, 0x9d, 0xb1, 0x28, 0x8b, 0x23, 0x1c, 0x3a, 0xe0, 0xd4, 0xfe, 0x73,
+        0x44, 0xfd, 0x25, 0x33, 0x26, 0x47, 0x20,
+    ];
+    const P384_PROBE_SIGNATURE: [u8; 96] = [
+        0x94, 0xed, 0xbb, 0x92, 0xa5, 0xec, 0xb8, 0xaa, 0xd4, 0x73, 0x6e, 0x56, 0xc6, 0x91, 0x91,
+        0x6b, 0x3f, 0x88, 0x14, 0x06, 0x66, 0xce, 0x9f, 0xa7, 0x3d, 0x64, 0xc4, 0xea, 0x95, 0xad,
+        0x13, 0x3c, 0x81, 0xa6, 0x48, 0x15, 0x2e, 0x44, 0xac, 0xf9, 0x6e, 0x36, 0xdd, 0x1e, 0x80,
+        0xfa, 0xbe, 0x46, 0x99, 0xef, 0x4a, 0xeb, 0x15, 0xf1, 0x78, 0xce, 0xa1, 0xfe, 0x40, 0xdb,
+        0x26, 0x03, 0x13, 0x8f, 0x13, 0x0e, 0x74, 0x0a, 0x19, 0x62, 0x45, 0x26, 0x20, 0x3b, 0x63,
+        0x51, 0xd0, 0xa3, 0xa9, 0x4f, 0xa3, 0x29, 0xc1, 0x45, 0x78, 0x6e, 0x67, 0x9e, 0x7b, 0x82,
+        0xc7, 0x1a, 0x38, 0x62, 0x8a, 0xc8,
+    ];
+
+    fn p384_group() -> Result<EcGroup, BackendError> {
+        EcGroup::from_curve_name(Nid::SECP384R1).map_err(|_| p384_unavailable())
+    }
+
+    /// The point as an OpenSSL public key. `EC_POINT_oct2point` refuses bytes that are not a
+    /// point on the curve, and `EC_KEY_check_key` the point at infinity and a wrong order.
+    fn p384_public_pkey(point: &[u8; 97]) -> Result<PKey<Public>, openssl::error::ErrorStack> {
+        let group = EcGroup::from_curve_name(Nid::SECP384R1)?;
+        let mut ctx = BigNumContext::new()?;
+        let point = EcPoint::from_bytes(&group, point, &mut ctx)?;
+        let key = EcKey::from_public_key(&group, &point)?;
+        key.check_key()?;
+        PKey::from_ec_key(key)
+    }
+
+    fn p384_verify_with(
+        pkey: &PKey<Public>,
+        message: &[u8],
+        signature: &[u8; 96],
+    ) -> Result<bool, openssl::error::ErrorStack> {
+        let r = BigNum::from_slice(&signature[..48])?;
+        let s = BigNum::from_slice(&signature[48..])?;
+        let der = EcdsaSig::from_private_components(r, s)?.to_der()?;
+        let mut verifier = Verifier::new(MessageDigest::sha384(), pkey)?;
+        // A signature that does not verify leaves an entry on OpenSSL's error queue, which
+        // `verify_oneshot` drains; it is an invalid signature, not a backend failure.
+        Ok(verifier.verify_oneshot(&der, message).unwrap_or(false))
+    }
+
+    fn ecdsa_p384_available() -> bool {
+        static AVAILABLE: OnceLock<bool> = OnceLock::new();
+        *AVAILABLE.get_or_init(|| {
+            p384_public_pkey(&P384_PROBE_PUBLIC_KEY)
+                .and_then(|pkey| p384_verify_with(&pkey, b"sample", &P384_PROBE_SIGNATURE))
+                .unwrap_or(false)
+        })
+    }
+
+    pub fn ecdsa_p384_point_on_curve(point: &[u8; 97]) -> Result<bool, BackendError> {
+        if !ecdsa_p384_available() {
+            return Err(p384_unavailable());
+        }
+        Ok(p384_public_pkey(point).is_ok())
+    }
+
+    pub fn ecdsa_p384_public_key(scalar: &[u8; 48]) -> Result<[u8; 97], BackendError> {
+        if !ecdsa_p384_available() {
+            return Err(p384_unavailable());
+        }
+        let group = p384_group()?;
+        let mut ctx = BigNumContext::new().map_err(failed)?;
+        // A secure BIGNUM: OpenSSL clears its memory when it is freed.
+        let mut private = BigNum::new_secure().map_err(failed)?;
+        private.copy_from_slice(scalar).map_err(failed)?;
+        let mut point = EcPoint::new(&group).map_err(failed)?;
+        point
+            .mul_generator2(&group, &private, &mut ctx)
+            .map_err(failed)?;
+        let bytes = point
+            .to_bytes(&group, PointConversionForm::UNCOMPRESSED, &mut ctx)
+            .map_err(failed)?;
+        <[u8; 97]>::try_from(&bytes[..])
+            .map_err(|_| BackendError::Failed("the public point is not 97 bytes".to_string()))
+    }
+
+    pub fn ecdsa_p384_sign(
+        scalar: &[u8; 48],
+        public_key: &[u8; 97],
+        message: &[u8],
+    ) -> Result<[u8; 96], BackendError> {
+        if !ecdsa_p384_available() {
+            return Err(p384_unavailable());
+        }
+        let group = p384_group()?;
+        let mut ctx = BigNumContext::new().map_err(failed)?;
+        let mut private = BigNum::new_secure().map_err(failed)?;
+        private.copy_from_slice(scalar).map_err(failed)?;
+        let point = EcPoint::from_bytes(&group, public_key, &mut ctx).map_err(failed)?;
+        let key = EcKey::from_private_components(&group, &private, &point).map_err(failed)?;
+        let pkey = PKey::from_ec_key(key).map_err(failed)?;
+        let der = Signer::new(MessageDigest::sha384(), &pkey)
+            .and_then(|mut signer| signer.sign_oneshot_to_vec(message))
+            .map_err(failed)?;
+        let signature = EcdsaSig::from_der(&der).map_err(failed)?;
+        let mut out = [0u8; 96];
+        out[..48].copy_from_slice(&signature.r().to_vec_padded(48).map_err(failed)?);
+        out[48..].copy_from_slice(&signature.s().to_vec_padded(48).map_err(failed)?);
+        Ok(out)
+    }
+
+    thread_local! {
+        /// The last public key verified with on this thread. A chain check uses one key for
+        /// every record, and building the OpenSSL key costs about as much as a verification.
+        static P384_LAST_KEY: RefCell<Option<([u8; 97], PKey<Public>)>> = const { RefCell::new(None) };
+    }
+
+    pub fn ecdsa_p384_verify(
+        public_key: &[u8; 97],
+        message: &[u8],
+        signature: &[u8; 96],
+    ) -> Result<bool, BackendError> {
+        if !ecdsa_p384_available() {
+            return Err(p384_unavailable());
+        }
+        P384_LAST_KEY.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.as_ref().is_none_or(|(point, _)| point != public_key) {
+                let Ok(pkey) = p384_public_pkey(public_key) else {
+                    return Ok(false);
+                };
+                *cache = Some((*public_key, pkey));
+            }
+            let (_, pkey) = cache.as_ref().expect("set above");
+            // r or s that is zero or not below the order makes OpenSSL report an error or a
+            // failed check; both mean the signature does not verify.
+            Ok(p384_verify_with(pkey, message, signature).unwrap_or(false))
+        })
+    }
+
     extern "C" {
         fn EVP_MD_get0_provider(
             md: *const openssl_sys::EVP_MD,
@@ -366,11 +581,15 @@ mod imp {
             fips_enabled,
             sha256_provider: sha256_provider(),
             ed25519_available: ed25519_available(),
+            ecdsa_p384_available: ecdsa_p384_available(),
         }
     }
 }
 
-pub(crate) use imp::{ed25519_sign, ed25519_verify, fill_random, Sha256};
+pub(crate) use imp::{
+    ecdsa_p384_point_on_curve, ecdsa_p384_public_key, ecdsa_p384_sign, ecdsa_p384_verify,
+    ed25519_sign, ed25519_verify, fill_random, Sha256,
+};
 
 /// Whether the backend can hash at all. Always `Ok` in the default build. In the `fips` build
 /// it computes one SHA-256 known answer through OpenSSL and returns an error when no loaded

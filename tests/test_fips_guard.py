@@ -136,7 +136,7 @@ class RequireFipsTest(unittest.TestCase):
         self.assertEqual(
             set(report),
             {"required", "hashlib_fips_mode", "sha256_answers", "cryptography_fips", "openssl_version",
-             "ed25519_available", "native"},
+             "ed25519_available", "ecdsa_p384_available", "native"},
         )
         if report["hashlib_fips_mode"] != 1:
             with self.assertRaises(FipsRequiredError):
@@ -281,7 +281,7 @@ class NativeReportTest(unittest.TestCase):
         self.assertEqual(
             set(report),
             {"backend", "openssl_version", "fips_enabled", "sha256_provider", "ed25519_available",
-             "fips_provider_active"},
+             "ecdsa_p384_available", "fips_provider_active"},
         )
         if report["backend"] == "rustcrypto":
             self.assertIsNone(report["openssl_version"])

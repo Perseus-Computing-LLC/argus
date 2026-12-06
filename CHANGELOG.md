@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Signature scheme `ecdsa-p384-sha384`: ECDSA over NIST P-384 with SHA-384.** A third scheme beside
+  HMAC-SHA256 and Ed25519, for hosts whose OpenSSL provider does not offer Ed25519 (the RHEL 9 FIPS
+  provider is one; see `docs/fips.md`). A signature is `ecdsa-p384-sha384:` and 192 lowercase hex digits,
+  `r` then `s` at 48 bytes each (IEEE P1363), with `s` in the lower half of the group order. Signing
+  lowers `s`; verification refuses the upper twin, uppercase hex, DER and any other length, so a signed
+  record has one valid form. The record format is unchanged (`hash_version` 2) and the signed bytes are
+  the ones the other schemes sign.
+  - Python: `AppendOnlyLedger(path, signing_key=private_pem, signature_scheme="ecdsa-p384-sha384")` and
+    `AppendOnlyLedger(path, verify_key=public_key, signature_scheme="ecdsa-p384-sha384")`; new
+    `ecdsa_p384_public_key`, `ecdsa_p384_public_key_bytes`, `ecdsa_p384_public_key_pem`,
+    `sign_event_hash_ecdsa_p384`, `verify_signature_ecdsa_p384`, `ECDSA_P384_SCHEME`, and
+    `verify_signature(..., scheme="ecdsa-p384-sha384")`. `signature_scheme` also accepts `"hmac"` and
+    `"ed25519"`, which mean what `signing_key` alone and `use_ed25519=True` already meant.
+  - Rust: `EcdsaP384SigningKey`, `EcdsaP384VerifyingKey`, and the `SigningKey` / `VerifyingKey` enums
+    that carry either scheme. The default build signs and verifies with RustCrypto `p384`; the `fips`
+    build asks the system OpenSSL. `CryptoBackendInfo` gains `ecdsa_p384_available`.
+  - `argus-verify --verifying-key public.pem` reads the scheme from a PEM public key, and
+    `--signature-scheme ed25519|ecdsa-p384-sha384` names it. `--crypto-info` reports
+    `ecdsa_p384_available`.
+  - `argus_ledger_native.verify_lines(..., scheme=...)`; the default stays `"ed25519"`.
+  - Keys: an unencrypted PEM PKCS#8 private key and a PEM SubjectPublicKeyInfo public key at a file or
+    command line, the 97-byte uncompressed point in memory. Other curves, compressed points, points off
+    the curve, encrypted keys and a private key in place of a public one are refused.
+  - `require_fips=True` opens an `ecdsa-p384-sha384` ledger where the provider offers the scheme and
+    raises `FipsRequiredError` where it does not (`argus_ledger.fips.ecdsa_p384_available()`).
+- `tests/vectors/ecdsa_p384_sha384`: a ledger with records signed by the Python package, by the default
+  Rust build and by the `fips` Rust build, with signatures that must not verify. The Rust tests (both
+  builds) and the Python tests (Python loop, native extension, `argus-verify`) all check it.
+
+### Changed
+- **Rust API:** `VerificationPolicy.verifying_key` is `Option<VerifyingKey>` (an enum over Ed25519 and
+  ECDSA P-384) where it was `Option<ed25519_dalek::VerifyingKey>`. An existing caller adds `.into()`:
+  `verifying_key: Some(key.into())`. `InMemoryLedger::with_signing_key` and
+  `FileLedger::with_signing_key` take `impl Into<SigningKey>`, so an `ed25519_dalek::SigningKey` is
+  still accepted as it is.
+- `AppendOnlyLedger(signing_key=...)` refuses a PEM public key as an HMAC secret. It was accepted
+  before, which made a ledger anyone holding the public key could sign.
+
+### Fixed
+- `tests/rv1110_signed_record_malleable.py` and `tests/rv1110_v1_ed25519_verifier_split.py` derived an
+  Ed25519 public key while being imported. Under a provider without Ed25519 that raised, and pytest
+  stopped at collection. The key is now derived only where Ed25519 is offered, and the tests that need
+  it are skipped there.
+
 ## [0.1.0-alpha.12] - 2026-12-06
 
 ### Added

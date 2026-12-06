@@ -13,14 +13,21 @@ from .canonical import (
     validate_payload,
 )
 from .hasher import (
+    ECDSA_P384_SCHEME,
     SIGNATURE_DOMAIN,
+    SIGNATURE_SCHEMES,
     compute_event_hash,
     compute_payload_digest,
+    ecdsa_p384_public_key,
+    ecdsa_p384_public_key_bytes,
+    ecdsa_p384_public_key_pem,
     ed25519_public_key,
     sign_event_hash,
+    sign_event_hash_ecdsa_p384,
     sign_event_hash_ed25519,
     verify_event,
     verify_signature,
+    verify_signature_ecdsa_p384,
     verify_signature_ed25519,
 )
 from .protocols import (
@@ -84,4 +91,11 @@ __all__ = [
     "compute_payload_digest",
     "ed25519_public_key",
     "FipsRequiredError",
+    "ECDSA_P384_SCHEME",
+    "SIGNATURE_SCHEMES",
+    "ecdsa_p384_public_key",
+    "ecdsa_p384_public_key_bytes",
+    "ecdsa_p384_public_key_pem",
+    "sign_event_hash_ecdsa_p384",
+    "verify_signature_ecdsa_p384",
 ]

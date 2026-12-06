@@ -6,7 +6,8 @@ streaming chain verifier (`ChainVerifier` / `VerificationPolicy::verify_stream`)
 implementation of the hash, the timestamp rule and the fail-closed parse in both languages.
 
 The pure-Python package does not require it. When `argus_ledger_native` is importable,
-`verify_chain` uses it for unsigned and Ed25519-signed ledgers and reports `verifier="native"`;
+`verify_chain` uses it for unsigned ledgers and for Ed25519- and ECDSA P-384-signed ledgers, and
+reports `verifier="native"`;
 HMAC-signed ledgers, and any process with `ARGUS_LEDGER_PURE_PYTHON=1` set, use the Python loop
 and report `verifier="python"`. The cross-verifier matrix test holds the two paths to identical
 verdicts.

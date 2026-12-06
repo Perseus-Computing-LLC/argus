@@ -632,3 +632,161 @@ fn a_build_that_cannot_hash_says_so_and_exits_2() {
     let (code, _, stderr) = run_with_requirement(None, &["--json", ledger]);
     assert_eq!(code, Some(0), "{stderr}");
 }
+
+/// The private scalar of RFC 6979 appendix A.2.6: a published test value, not a secret.
+fn p384_test_key(last_byte: u8) -> argus_ledger::EcdsaP384SigningKey {
+    let mut scalar = [
+        0x6b, 0x9d, 0x3d, 0xad, 0x2e, 0x1b, 0x8c, 0x1c, 0x05, 0xb1, 0x98, 0x75, 0xb6, 0x65, 0x9f,
+        0x4d, 0xe2, 0x3c, 0x3b, 0x66, 0x7b, 0xf2, 0x97, 0xba, 0x9a, 0xa4, 0x77, 0x40, 0x78, 0x71,
+        0x37, 0xd8, 0x96, 0xd5, 0x72, 0x4e, 0x4c, 0x70, 0xa8, 0x25, 0xf8, 0x72, 0xc9, 0xea, 0x60,
+        0xd2, 0xed, 0xf5,
+    ];
+    scalar[47] = last_byte;
+    argus_ledger::EcdsaP384SigningKey::from_scalar_bytes(&scalar).unwrap()
+}
+
+#[test]
+fn verifying_key_flag_checks_ecdsa_p384_signatures_from_a_pem_public_key() {
+    let path = scratch("verifying_key_p384");
+    let signing_key = p384_test_key(0xf5);
+    let public_pem = signing_key.verifying_key().to_spki_pem();
+    assert!(public_pem.starts_with("-----BEGIN PUBLIC KEY-----\n"));
+
+    let ledger = FileLedger::with_signing_key(&path, signing_key).unwrap();
+    ledger.append("ev.1", "actor", r#"{"n":1}"#).unwrap();
+    ledger.append("ev.2", "actor", r#"{"n":2}"#).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    for line in text.lines() {
+        let record: serde_json::Value = serde_json::from_str(line).unwrap();
+        let signature = record["signature"].as_str().unwrap();
+        let encoded = signature.strip_prefix("ecdsa-p384-sha384:").unwrap();
+        assert_eq!(encoded.len(), 192);
+        assert!(encoded
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert_eq!(record["hash_version"], 2);
+    }
+    let ledger_arg = path.to_str().unwrap();
+
+    // 1. The PEM public key passes, with the scheme read from the file and with it named.
+    let key_path = path.with_file_name("vk.pem");
+    std::fs::write(&key_path, &public_pem).unwrap();
+    let key_arg = key_path.to_str().unwrap();
+    let (code, json, stderr) = run(&["--json", "--verifying-key", key_arg, ledger_arg]);
+    assert_eq!(code, 0, "PEM key failed: {json} {stderr}");
+    assert_eq!(json["valid"], true);
+    assert_eq!(json["total_events"], 2);
+    let (code, json, stderr) = run(&[
+        "--json",
+        "--verifying-key",
+        key_arg,
+        "--signature-scheme",
+        "ecdsa-p384-sha384",
+        ledger_arg,
+    ]);
+    assert_eq!(code, 0, "named scheme failed: {json} {stderr}");
+    assert_eq!(json["valid"], true);
+
+    // 2. Another P-384 key fails verification at the first record.
+    let wrong_path = path.with_file_name("vk_wrong.pem");
+    std::fs::write(
+        &wrong_path,
+        p384_test_key(0xf6).verifying_key().to_spki_pem(),
+    )
+    .unwrap();
+    let (code, json, _) = run(&[
+        "--json",
+        "--verifying-key",
+        wrong_path.to_str().unwrap(),
+        ledger_arg,
+    ]);
+    assert_eq!(code, 1, "wrong key must fail verification: {json}");
+    assert_eq!(json["valid"], false);
+    assert_eq!(json["first_broken_sequence"], 1);
+
+    // 3. An Ed25519 key does not verify an ECDSA ledger.
+    let ed_path = path.with_file_name("vk_ed.raw");
+    let ed_key = ed25519_dalek::SigningKey::from_bytes(&[0x42u8; 32]);
+    std::fs::write(&ed_path, ed_key.verifying_key().to_bytes()).unwrap();
+    let (code, json, _) = run(&[
+        "--json",
+        "--verifying-key",
+        ed_path.to_str().unwrap(),
+        ledger_arg,
+    ]);
+    assert_eq!(code, 1, "an Ed25519 key must fail verification: {json}");
+    assert_eq!(json["first_broken_sequence"], 1);
+
+    // 4. A key file in the other scheme's form, a scheme with no key, and an unknown scheme
+    //    are usage errors.
+    for args in [
+        vec![
+            "--json",
+            "--verifying-key",
+            key_arg,
+            "--signature-scheme",
+            "ed25519",
+            ledger_arg,
+        ],
+        vec![
+            "--json",
+            "--verifying-key",
+            ed_path.to_str().unwrap(),
+            "--signature-scheme",
+            "ecdsa-p384-sha384",
+            ledger_arg,
+        ],
+        vec![
+            "--json",
+            "--signature-scheme",
+            "ecdsa-p384-sha384",
+            ledger_arg,
+        ],
+    ] {
+        let (code, json, _) = run(&args);
+        assert_eq!(code, 2, "{args:?} must be a usage error: {json}");
+        assert_eq!(json["valid"], false);
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_argus-verify"))
+        .args([
+            "--verifying-key",
+            key_arg,
+            "--signature-scheme",
+            "ecdsa-p256-sha256",
+            ledger_arg,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+
+    // 5. The high-s twin of a stored signature satisfies the ECDSA equation and is refused.
+    let order: [u8; 48] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37,
+        0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc,
+        0xc5, 0x29, 0x73,
+    ];
+    let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    let signature = first["signature"].as_str().unwrap().to_string();
+    let encoded = &signature["ecdsa-p384-sha384:".len()..];
+    let s: Vec<u8> = (0..48)
+        .map(|i| u8::from_str_radix(&encoded[96 + 2 * i..98 + 2 * i], 16).unwrap())
+        .collect();
+    let mut twin = [0u8; 48];
+    let mut borrow = 0i16;
+    for i in (0..48).rev() {
+        let mut digit = i16::from(order[i]) - i16::from(s[i]) - borrow;
+        borrow = i16::from(digit < 0);
+        if digit < 0 {
+            digit += 256;
+        }
+        twin[i] = digit as u8;
+    }
+    let twin_hex: String = twin.iter().map(|b| format!("{b:02x}")).collect();
+    let forged = format!("ecdsa-p384-sha384:{}{}", &encoded[..96], twin_hex);
+    assert_ne!(forged, signature);
+    std::fs::write(&path, text.replacen(&signature, &forged, 1)).unwrap();
+    let (code, json, _) = run(&["--json", "--verifying-key", key_arg, ledger_arg]);
+    assert_eq!(code, 1, "the high-s twin must fail verification: {json}");
+    assert_eq!(json["first_broken_sequence"], 1);
+}
