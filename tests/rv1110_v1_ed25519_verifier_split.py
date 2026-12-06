@@ -88,6 +88,9 @@ def test_control_python_verifier_rejects_a_wrong_key(tmp_path, monkeypatch):
     assert not report.valid and report.first_broken_sequence == 1
 
 
+# The ledger this control reads is signed with Ed25519 when it is made, though it is verified with
+# no key, so it needs the scheme as much as the keyed tests do.
+@needs_ed25519
 @needs_native
 def test_control_unkeyed_format_1_ledger_gets_one_verdict(tmp_path, monkeypatch):
     python, native = _both(_legacy_ledger(tmp_path), monkeypatch)
