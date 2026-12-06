@@ -542,9 +542,11 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         each append (or the append is refused).
 
         ``require_fips=True`` (or ``ARGUS_REQUIRE_FIPS=1`` when the argument is left at ``None``) refuses
-        to open, with :class:`argus_ledger.fips.FipsRequiredError`, unless OpenSSL in this process
-        requires FIPS and computes SHA-256 under that requirement, and offers Ed25519 under it when the
-        ledger uses it (:mod:`argus_ledger.fips` says what the check can and cannot see). Such a
+        to open, with :class:`argus_ledger.fips.FipsRequiredError`, unless ``hashlib``'s OpenSSL
+        requires FIPS and computes SHA-256 under that requirement, the ``cryptography`` package's
+        OpenSSL (when that package is installed, whichever signature the ledger uses) reports FIPS
+        mode too, and Ed25519 is offered under it when the ledger uses it (:mod:`argus_ledger.fips`
+        says what the check can and cannot see). Such a
         ledger verifies through the native extension only when the extension was built against OpenSSL
         and reports the FIPS provider; otherwise it verifies in Python. Off by default, and nothing
         changes when it is off.

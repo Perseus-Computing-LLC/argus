@@ -594,9 +594,22 @@ fn a_build_that_cannot_hash_says_so_and_exits_2() {
     };
     let ledger = path.to_str().unwrap();
 
+    // What the configuration did to this process. On a host whose OpenSSL loads its FIPS provider
+    // whatever the file lists, SHA-256 is still there and nothing below is refused.
+    let (info_code, info, info_stderr) = run_without_sha256(&["--crypto-info"]);
+    assert_eq!(info_code, Some(0), "{info} {info_stderr}");
+    let info: serde_json::Value = serde_json::from_str(info.trim()).unwrap();
+    let cannot_hash = info["backend"] == "openssl" && info["sha256_provider"].is_null();
+    assert_eq!(info["backend"] == "openssl", cfg!(feature = "fips"));
+    if cfg!(feature = "fips") && exit_under_requirement() == 2 {
+        // Not a FIPS host: the configuration must have taken SHA-256 away, or the branch this
+        // test is for does not run.
+        assert!(cannot_hash, "{info}");
+    }
+
     let (code, stdout, stderr) = run_without_sha256(&[ledger]);
     let (json_code, json_stdout, json_stderr) = run_without_sha256(&["--json", ledger]);
-    if cfg!(feature = "fips") {
+    if cannot_hash {
         assert_eq!(code, Some(2), "{stdout} {stderr}");
         assert!(stderr.contains("cannot compute SHA-256"), "{stderr}");
         assert!(!stderr.contains("panicked"), "{stderr}");

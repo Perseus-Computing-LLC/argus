@@ -36,13 +36,20 @@ default_properties = fips=yes
 
 _NO_SHA256_CHILD = """
 import json
+import sys
 import argus_ledger_native as n
-backend = n.crypto_backend()["backend"]
+report = n.crypto_backend()
+lines = [line for line in open(sys.argv[1], encoding="utf-8").read().split("\\n") if line.strip()]
+taken = []
+def feed():
+    for line in lines:
+        taken.append(line)
+        yield line
 try:
-    out = ["ok", [], str(n.verify_lines([])["valid"])]
+    out = ["ok", [], str(n.verify_lines(feed())["valid"])]
 except BaseException as e:
     out = [type(e).__name__, [c.__name__ for c in type(e).__mro__], str(e)[:300]]
-print(json.dumps([backend] + out))
+print(json.dumps([report["backend"], report["sha256_provider"], len(taken), len(lines)] + out))
 """
 
 
@@ -286,33 +293,48 @@ class NativeReportTest(unittest.TestCase):
     @unittest.skipUnless(_native.available(), "argus_ledger_native extension not built")
     def test_an_extension_that_cannot_hash_raises_and_does_not_panic(self):
         """A real process, nothing patched: OpenSSL is told to require FIPS while only its default
-        provider is loaded, so it has no SHA-256 to give. The ``fips`` extension raises RuntimeError
-        before it reads a line; the default extension does not use OpenSSL and verifies as usual."""
+        provider is loaded, so it has no SHA-256 to give. Given a ledger of two records, the
+        ``fips`` extension raises RuntimeError before it takes the first one; the default
+        extension does not use OpenSSL and verifies both."""
         import json
         import subprocess
         import sys
 
         with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "ledger.jsonl")
+            ledger = AppendOnlyLedger(path, require_fips=False)
+            ledger.append("tool.exec", "worker", {"n": 1})
+            ledger.append("tool.exec", "worker", {"n": 2})
+            with open(path, encoding="utf-8") as handle:
+                lines = [line for line in handle.read().split("\n") if line.strip()]
             config = os.path.join(folder, "no-sha256.cnf")
             with open(config, "w", encoding="utf-8") as handle:
                 handle.write(_NO_SHA256_CNF)
             done = subprocess.run(
-                [sys.executable, "-c", _NO_SHA256_CHILD],
+                [sys.executable, "-c", _NO_SHA256_CHILD, path],
                 env=dict(os.environ, OPENSSL_CONF=config),
                 capture_output=True,
                 text=True,
                 timeout=120,
             )
         self.assertEqual(done.returncode, 0, done.stderr[-800:])
-        backend, kind, bases, text = json.loads(done.stdout.strip().splitlines()[-1])
-        if backend == "openssl":
+        backend, sha256_provider, taken, total, kind, bases, text = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertEqual((total, len(lines)), (2, 2))
+        if backend == "openssl" and sha256_provider is None:
             self.assertEqual(kind, "RuntimeError", text)
             self.assertIn("cannot compute SHA-256", text)
             self.assertNotIn("PanicException", bases)
+            self.assertEqual(taken, 0)
         else:
-            self.assertEqual((kind, text), ("ok", "True"))
-        # Control: in this process, without that configuration, the same call returns a report.
-        self.assertTrue(_native._ext.verify_lines([])["valid"])
+            # The default extension, or a host whose OpenSSL loads its FIPS provider whatever the
+            # configuration file lists (then SHA-256 is still there and nothing is refused).
+            self.assertEqual((kind, text, taken), ("ok", "True", 2))
+        if backend == "openssl" and not _native.crypto_backend()["fips_provider_active"]:
+            # On a host that is not in FIPS mode the configuration must have taken SHA-256 away,
+            # or the branch above that this test is for did not run.
+            self.assertIsNone(sha256_provider)
+        # Control: in this process, without that configuration, the same lines verify.
+        self.assertTrue(_native._ext.verify_lines(lines)["valid"])
 
     def test_extension_without_the_report_counts_as_not_fips(self):
         class Old:

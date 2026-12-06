@@ -17,7 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot see the provider's name, checks that OpenSSL reports FIPS mode and computes SHA-256 under it.
   Where the provider does not offer Ed25519, signing and verifying fail; nothing else signs or verifies
   in its place. `argus-verify` reads `ARGUS_REQUIRE_FIPS` the way the Python package does, including
-  the characters trimmed around the value. The default build is unchanged and links no OpenSSL. Argus
+  the characters trimmed around the value, where Python reads the environment as UTF-8 (with another
+  filesystem encoding, a value padded with a non-ASCII space can read as on to one and off to the
+  other). The default build is unchanged and links no OpenSSL. Argus
   is not a validated module; [docs/fips.md](docs/fips.md) says what is and is not covered.
 - **`argus-hook`: Claude Code hooks.** A console script for Claude Code's `PreToolUse`, `PostToolUse` and
   `PostToolUseFailure` hooks. It appends `tool_authorization` / `tool_execution` events in the shape the Hermes

@@ -1,4 +1,4 @@
-"""Opt-in check that OpenSSL in this process requires FIPS and computes under that requirement.
+"""Opt-in check that the OpenSSL this process uses requires FIPS and computes under that requirement.
 
 Nothing here turns FIPS mode on, loads a provider, or changes which algorithms the ledger uses.
 The host decides that (on RHEL: ``fips-mode-setup --enable`` and a reboot). This module only looks
