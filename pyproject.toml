@@ -38,6 +38,8 @@ Repository = "https://github.com/Perseus-Computing-LLC/argus"
 # See docs/claude-code.md.
 argus-hook = "argus_ledger.hook:main"
 argus-mcp = "argus_ledger.mcp_server:main"
+# Read-only SIEM export (RFC 5424 syslog, CEF, OCSF 1.3.0). See docs/siem-export.md.
+argus-export = "argus_ledger.siem:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/argus_ledger", "src/argus"]
