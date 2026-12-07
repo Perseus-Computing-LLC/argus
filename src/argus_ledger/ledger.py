@@ -521,6 +521,11 @@ def _restore_length(fd: int, size: int, cause: BaseException) -> None:
         pass
 
 
+# Any PEM private key block (PKCS#8, encrypted PKCS#8, SEC1 EC, RSA, DSA, OpenSSH, ...): such a file
+# is never an HMAC secret, and taking its bytes as one hides a configuration mistake.
+_PEM_PRIVATE_KEY_LINE = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
+
+
 class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
     """Append-only audit ledger backed by a JSON-L file with POSIX file locking."""
 
@@ -615,9 +620,7 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
                     "signing_key is a PEM public key, which is not a secret; to check ECDSA P-384 "
                     "signatures pass it as verify_key with signature_scheme='ecdsa-p384-sha384'"
                 )
-            if signing_key is not None and signing_key.lstrip(b" \t\r\n").startswith(
-                (b"-----BEGIN PRIVATE KEY-----", b"-----BEGIN ENCRYPTED PRIVATE KEY-----", b"-----BEGIN EC PRIVATE KEY-----")
-            ):
+            if signing_key is not None and _PEM_PRIVATE_KEY_LINE.match(signing_key.lstrip(b" \t\r\n")):
                 # Without signature_scheme='ecdsa-p384-sha384', a PEM private key would be used as
                 # raw HMAC key material instead of signing with ECDSA P-384.
                 raise ValueError(

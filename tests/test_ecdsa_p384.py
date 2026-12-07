@@ -417,6 +417,33 @@ def test_a_pem_private_key_without_scheme_is_not_taken_as_hmac_secret(tmp_path, 
     assert not os.path.exists(path)
 
 
+
+@pytest.mark.parametrize("fmt", ["rsa_traditional", "openssh", "dsa_traditional_label"])
+def test_any_pem_private_key_label_is_not_taken_as_hmac_secret(tmp_path, fmt):
+    """The guard above named three labels; an RSA or OpenSSH private key file still opened an
+    HMAC ledger keyed with its bytes. Any PEM private key block is refused (audit 2026-12-07)."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    if fmt == "dsa_traditional_label":
+        pem = b"-----BEGIN DSA " + b"PRIVATE KEY-----\nAAAA\n-----END DSA " + b"PRIVATE KEY-----\n"
+    else:
+        rk = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        form = serialization.PrivateFormat.OpenSSH if fmt == "openssh" else serialization.PrivateFormat.TraditionalOpenSSL
+        pem = rk.private_bytes(serialization.Encoding.PEM, form, serialization.NoEncryption())
+    path = str(tmp_path / "audit.jsonl")
+    with pytest.raises(ValueError, match="PEM private key"):
+        AppendOnlyLedger(path, signing_key=pem)
+    with pytest.raises(ValueError, match="PEM private key"):
+        AppendOnlyLedger(path, signing_key=b"\r\n " + pem, signature_scheme="hmac")
+    assert not os.path.exists(path)
+
+
+def test_an_hmac_secret_that_merely_mentions_pem_is_still_accepted(tmp_path):
+    path = str(tmp_path / "audit.jsonl")
+    AppendOnlyLedger(path, signing_key=b"my secret is not -----BEGIN anything----- at all")
+
+
 def test_a_public_key_is_never_taken_as_a_secret(tmp_path, key):
     """Without the scheme named, signing_key is an HMAC secret. A PEM public key there would
     make a ledger anyone could sign."""
