@@ -615,6 +615,15 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
                     "signing_key is a PEM public key, which is not a secret; to check ECDSA P-384 "
                     "signatures pass it as verify_key with signature_scheme='ecdsa-p384-sha384'"
                 )
+            if signing_key is not None and signing_key.lstrip(b" \t\r\n").startswith(
+                (b"-----BEGIN PRIVATE KEY-----", b"-----BEGIN ENCRYPTED PRIVATE KEY-----", b"-----BEGIN EC PRIVATE KEY-----")
+            ):
+                # Without signature_scheme='ecdsa-p384-sha384', a PEM private key would be used as
+                # raw HMAC key material instead of signing with ECDSA P-384.
+                raise ValueError(
+                    "signing_key is a PEM private key; to sign with ECDSA P-384 pass "
+                    "signature_scheme='ecdsa-p384-sha384' (raw HMAC secrets must not be PEM key files)"
+                )
             if use_ed25519:
                 if signing_key is None or len(signing_key) != 32:
                     raise ValueError("use_ed25519=True requires a 32-byte Ed25519 seed/private key")

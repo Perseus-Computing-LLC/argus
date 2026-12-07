@@ -134,6 +134,10 @@ def test_snapshot_lines_resists_torn_tail_truncate_and_append_race(tmp_path):
     assert rest[1] == torn
 
 
+@pytest.mark.skipif(
+    not __import__("argus_ledger.fips", fromlist=["ed25519_available"]).ed25519_available(),
+    reason="the active OpenSSL provider does not offer Ed25519",
+)
 def test_invalid_curve_point_verify_key_reports_valid_false_not_value_error(tmp_path):
     # 32 bytes that do not decompress to a valid Ed25519 curve point
     # (for y = 2, (y^2 - 1)/(d*y^2 + 1) is a quadratic non-residue mod 2^255 - 19).

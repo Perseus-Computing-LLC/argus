@@ -11,7 +11,12 @@ import os
 
 import pytest
 
-from argus_ledger import AppendOnlyLedger, ed25519_public_key, verify_signature
+from argus_ledger import AppendOnlyLedger, ed25519_public_key, fips, verify_signature
+
+needs_ed25519 = pytest.mark.skipif(
+    not fips.ed25519_available(),
+    reason="the active OpenSSL provider does not offer Ed25519",
+)
 
 HMAC_KEY = b"k" * 16
 SEED = bytes(range(32))
@@ -28,6 +33,7 @@ def _verify_or_refuse(path, **kwargs):
         return f"TypeError: {exc}"
 
 
+@needs_ed25519
 def test_control_bytes_keys_verify(tmp_path):
     hp = os.path.join(str(tmp_path), "h.jsonl")
     AppendOnlyLedger(hp, signing_key=HMAC_KEY).append("tool.exec", "agent", {})
@@ -44,6 +50,7 @@ def test_attack_str_hmac_key(tmp_path):
     assert outcome in ("refused", True, False), outcome
 
 
+@needs_ed25519
 def test_attack_str_verify_key(tmp_path):
     ep = os.path.join(str(tmp_path), "e.jsonl")
     AppendOnlyLedger(ep, signing_key=SEED, use_ed25519=True).append("tool.exec", "agent", {})

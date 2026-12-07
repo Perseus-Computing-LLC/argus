@@ -16,8 +16,11 @@ from pathlib import Path
 from unittest import mock
 
 from argus_ledger import AppendOnlyLedger, ChainAnchor
-from argus_ledger import _native
+from argus_ledger import _native, fips
 from test_cross_verifier_matrix import _cases, _skip_or_fail
+
+_ED25519_AVAILABLE = fips.ed25519_available()
+_ED25519_SKIP_REASON = "the active OpenSSL provider does not offer Ed25519"
 
 PURE = "ARGUS_LEDGER_PURE_PYTHON"
 REPORT_FIELDS = (
@@ -166,6 +169,7 @@ class NativeVerifierTest(unittest.TestCase):
                 self._assert_same(native, pure, name)
                 self.assertEqual((native.valid, native.first_broken_sequence, native.anchored), (valid, broken, True))
 
+    @unittest.skipUnless(_ED25519_AVAILABLE, _ED25519_SKIP_REASON)
     def test_ed25519_signatures_agree(self):
         from argus_ledger.hasher import ed25519_public_key
         path = self._path("ed25519")

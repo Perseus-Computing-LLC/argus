@@ -390,6 +390,9 @@ def test_keys_that_are_not_p384_private_keys_are_refused(tmp_path, key, public):
         ),
         "hmac_secret": b"k" * 32,
         "truncated_pem": key[: len(key) // 2],
+        "two_pem_blocks": key + b"\n" + _public_pem_of(key),
+        "pem_with_trailing_text": key + b"extra\n",
+        "pem_with_leading_text": b"extra\n" + key,
     }
     for name, value in bad.items():
         with pytest.raises(ValueError):
@@ -401,6 +404,17 @@ def test_keys_that_are_not_p384_private_keys_are_refused(tmp_path, key, public):
         assert not os.path.exists(path), name
     with pytest.raises(TypeError):
         AppendOnlyLedger(path, signing_key=key.decode(), signature_scheme=ECDSA_P384_SCHEME)
+
+
+def test_a_pem_private_key_without_scheme_is_not_taken_as_hmac_secret(tmp_path, key):
+    """Forgetting signature_scheme='ecdsa-p384-sha384' with a PEM private key must fail closed
+    instead of silently opening an HMAC ledger keyed with the PEM bytes."""
+    path = str(tmp_path / "audit.jsonl")
+    with pytest.raises(ValueError, match="ecdsa-p384-sha384"):
+        AppendOnlyLedger(path, signing_key=key)
+    with pytest.raises(ValueError, match="ecdsa-p384-sha384"):
+        AppendOnlyLedger(path, signing_key=key, signature_scheme="hmac")
+    assert not os.path.exists(path)
 
 
 def test_a_public_key_is_never_taken_as_a_secret(tmp_path, key):
