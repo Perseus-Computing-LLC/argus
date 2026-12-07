@@ -7,13 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.14] - 2026-12-07
+
 ### Fixed
-- **Tests: one control in `tests/rv1110_v1_ed25519_verifier_split.py` failed under an OpenSSL provider
-  that does not offer Ed25519.** `test_control_unkeyed_format_1_ledger_gets_one_verdict` verifies with
-  no key, but the ledger it reads is signed with Ed25519 when it is made. 0.1.0-alpha.13 moved the
-  file's import-time key into the tests and marked the keyed tests to skip there; this one was left
-  unmarked and failed with the provider's refusal (seen in the UBI 9 profile image on 2026-12-06,
-  forced provider and a kernel in FIPS mode). It now skips like the others. No library change.
+- **ECDSA P-384 key-parsing and scheme-guard hardening.**
+  - `AppendOnlyLedger(signing_key=...)` now refuses PEM private keys (`PRIVATE KEY`,
+    `ENCRYPTED PRIVATE KEY`, `EC PRIVATE KEY`) unless `signature_scheme="ecdsa-p384-sha384"` is
+    named, preventing callers from accidentally opening an HMAC ledger keyed with PEM bytes.
+  - `_ecdsa_p384_private_key_object` now enforces strict single-block PEM framing matching the
+    Rust crate (rejecting concatenated PEM blocks and leading/trailing non-whitespace text).
+- **Tests: all remaining Ed25519-dependent tests now skip cleanly under OpenSSL providers that do
+  not offer Ed25519.** Includes `tests/rv1110_v1_ed25519_verifier_split.py` plus the 19 tests across
+  `test_signing.py`, `test_hash_format.py`, `test_native_verifier.py`, `test_code_review_20261201.py`,
+  and the `review1_*` regression files, while preserving SHA-256 and HMAC assertions.
 
 ## [0.1.0-alpha.13] - 2026-12-06
 
