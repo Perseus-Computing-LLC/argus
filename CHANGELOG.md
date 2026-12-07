@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **SIEM export: `argus-export` (Python, `argus_ledger.siem`).** Reads a ledger through
+  `AppendOnlyLedger.iter_events()` and never writes to it. Each record becomes an RFC 5424 syslog
+  message (SD-ID `argus@32473`, a documentation enterprise number to replace with your own; payload
+  as BOM + canonical JSON), a CEF v0 line, or an OCSF 1.3.0 API Activity (6003) object. Syslog goes
+  to a file/stdout, UDP, TCP with RFC 6587 octet counting, or TLS (RFC 5425) with a CA you supply;
+  CEF and OCSF go to a file or stdout. Every format carries `sequence`, `event_hash`, `prev_hash`,
+  `hash_version` and the signature scheme; full signatures only with `--include-signature`.
+  `--verify` refuses to export (exit 1) when the hash chain is broken. Format-1 and format-2
+  records export alike, mixed in one ledger. The field mapping, severity mapping, escaping and the
+  vendored OCSF 1.3.0 attribute requirements are in `docs/siem-export.md`. Tested against local
+  loopback stand-in collectors (UDP, TCP, TLS) in the test suite, not against any SIEM product.
+  Standard library only; no new dependencies.
+
 ### Fixed
 - `AppendOnlyLedger(signing_key=...)` without the ECDSA scheme now refuses any PEM private key
   block, not only the three labels named in 0.1.0-alpha.14. An RSA (`RSA PRIVATE KEY`), DSA or

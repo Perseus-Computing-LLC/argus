@@ -18,7 +18,7 @@ Agents run commands, call APIs and edit files. Afterwards the log is the only ac
 - **Anchors for full rewrites.** Keep the latest sequence number and hash somewhere the writer cannot change. Verifying against that anchor catches a history that was rewritten, rolled back or truncated.
 - **Optional signatures.** With a signing key, each event also carries an HMAC-SHA256, Ed25519 or ECDSA P-384 (SHA-384) signature that verification checks.
 - **Local storage.** Both the Rust crate (`FileLedger`) and the Python package (`AppendOnlyLedger`) write a JSON Lines file under a POSIX file lock with `0600` file / `0700` directory permissions, `O_NOFOLLOW` symlink/non-regular-file rejection, and `fsync` + naming-chain durability. The Rust crate additionally provides `InMemoryLedger`.
-- **No network code.** The ledger runs locally and sends nothing anywhere.
+- **No network code in the ledger.** The ledger runs locally and sends nothing anywhere. The separate, opt-in `argus-export` command sends records only to a collector you name (see [SIEM export](docs/siem-export.md)).
 
 ## Install
 
@@ -118,6 +118,7 @@ Report a vulnerability to contact@perseuscomputing.com with `[SECURITY]` in the 
 - [Documentation (docs.rs)](https://docs.rs/argus-ledger)
 - [Using Argus with Claude Code](docs/claude-code.md): hooks that record every tool call, and a read-only MCP server
 - [Running against an OpenSSL FIPS provider](docs/fips.md): the opt-in `fips` build and `require_fips`, and what they do not cover
+- [SIEM export](docs/siem-export.md): `argus-export` writes a ledger, read-only, as RFC 5424 syslog (file, UDP, TCP, TLS), CEF or OCSF 1.3.0 API Activity records, with the field mapping
 - [Changelog](CHANGELOG.md)
 
 ## License

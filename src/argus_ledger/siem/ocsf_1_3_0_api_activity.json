@@ -1,0 +1,1129 @@
+{
+ "class": {
+  "attributes": {
+   "activity_id": {
+    "base_type": "integer_t",
+    "enum": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     99
+    ],
+    "is_array": false,
+    "requirement": "required",
+    "type": "integer_t"
+   },
+   "activity_name": {
+    "base_type": "string_t",
+    "is_array": false,
+    "max_len": 65535,
+    "requirement": "optional",
+    "type": "string_t"
+   },
+   "actor": {
+    "is_array": false,
+    "object_type": "actor",
+    "requirement": "required",
+    "type": "object"
+   },
+   "api": {
+    "is_array": false,
+    "object_type": "api",
+    "requirement": "required",
+    "type": "object"
+   },
+   "category_name": {
+    "base_type": "string_t",
+    "is_array": false,
+    "max_len": 65535,
+    "requirement": "optional",
+    "type": "string_t"
+   },
+   "category_uid": {
+    "base_type": "integer_t",
+    "const": 6,
+    "is_array": false,
+    "requirement": "required",
+    "type": "integer_t"
+   },
+   "class_name": {
+    "base_type": "string_t",
+    "is_array": false,
+    "max_len": 65535,
+    "requirement": "optional",
+    "type": "string_t"
+   },
+   "class_uid": {
+    "base_type": "integer_t",
+    "const": 6003,
+    "is_array": false,
+    "requirement": "required",
+    "type": "integer_t"
+   },
+   "count": {
+    "base_type": "integer_t",
+    "is_array": false,
+    "requirement": "optional",
+    "type": "integer_t"
+   },
+   "dst_endpoint": {
+    "is_array": false,
+    "object_type": "network_endpoint",
+    "requirement": "recommended",
+    "type": "object"
+   },
+   "duration": {
+    "base_type": "long_t",
+    "is_array": false,
+    "requirement": "optional",
+    "type": "long_t"
+   },
+   "end_time": {
+    "base_type": "long_t",
+    "is_array": false,
+    "requirement": "optional",
+    "type": "timestamp_t"
+   },
+   "enrichments": {
+    "is_array": true,
+    "object_type": "enrichment",
+    "requirement": "optional",
+    "type": "object"
+   },
+   "http_request": {
+    "is_array": false,
+    "object_type": "http_request",
+    "requirement": "recommended",
+    "type": "object"
+   },
+   "message": {
+    "base_type": "string_t",
+    "is_array": false,
+    "max_len": 65535,
+    "requirement": "recommended",
+    "type": "string_t"
+   },
+   "metadata": {
+    "is_array": false,
+    "object_type": "metadata",
+    "requirement": "required",
+    "type": "object"
+   },
+   "observables": {
+    "is_array": true,
+    "object_type": "observable",
+    "requirement": "recommended",
+    "type": "object"
+   },
+   "raw_data": {
+    "base_type": "string_t",
+    "is_array": false,
+    "max_len": 65535,
+    "requirement": "optional",
+    "type": "string_t"
+   },
+   "resources": {
+    "is_array": true,
+    "object_type": "resource_details",
+    "requirement": "recommended",
+    "type": "object"
+   },
+   "severity": {
+    "base_type": "string_t",
+    "is_array": false,
+    "max_len": 65535,
+    "requirement": "optional",
+    "type": "string_t"
+   },
+   "severity_id": {
+    "base_type": "integer_t",
+    "enum": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     99
+    ],
+    "is_array": false,
+    "requirement": "required",
+    "type": "integer_t"
+   },
+   "src_endpoint": {
+    "is_array": false,
+    "object_type": "network_endpoint",
+    "requirement": "required",
+    "type": "object"
+   },
+   "start_time": {
+    "base_type": "long_t",
+    "is_array": false,
+    "requirement": "optional",
+    "type": "timestamp_t"
+   },
+   "status": {
+    "base_type": "string_t",
+    "is_array": false,
+    "max_len": 65535,
+    "requirement": "recommended",
+    "type": "string_t"
+   },
+   "status_code": {
+    "base_type": "string_t",
+    "is_array": false,
+    "max_len": 65535,
+    "requirement": "recommended",
+    "type": "string_t"
+   },
+   "status_detail": {
+    "base_type": "string_t",
+    "is_array": false,
+    "max_len": 65535,
+    "requirement": "recommended",
+    "type": "string_t"
+   },
+   "status_id": {
+    "base_type": "integer_t",
+    "enum": [
+     0,
+     1,
+     2,
+     99
+    ],
+    "is_array": false,
+    "requirement": "recommended",
+    "type": "integer_t"
+   },
+   "time": {
+    "base_type": "long_t",
+    "is_array": false,
+    "requirement": "required",
+    "type": "timestamp_t"
+   },
+   "timezone_offset": {
+    "base_type": "integer_t",
+    "is_array": false,
+    "requirement": "recommended",
+    "type": "integer_t"
+   },
+   "type_name": {
+    "base_type": "string_t",
+    "is_array": false,
+    "max_len": 65535,
+    "requirement": "optional",
+    "type": "string_t"
+   },
+   "type_uid": {
+    "base_type": "long_t",
+    "derived": "class_uid * 100 + activity_id",
+    "is_array": false,
+    "requirement": "required",
+    "type": "long_t"
+   },
+   "unmapped": {
+    "is_array": false,
+    "object_type": "object",
+    "requirement": "optional",
+    "type": "object"
+   }
+  },
+  "caption": "API Activity",
+  "category_name": "Application Activity",
+  "category_uid": 6,
+  "name": "api_activity",
+  "uid": 6003
+ },
+ "description": "Minimal vendored subset of the OCSF schema: attribute names, requirement levels, types and enum ids for one event class and the objects Argus emits. Profiles are not merged.",
+ "objects": {
+  "actor": {
+   "attributes": {
+    "app_name": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "app_uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "authorizations": {
+     "is_array": true,
+     "object_type": "authorization",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "idp": {
+     "is_array": false,
+     "object_type": "idp",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "invoked_by": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "process": {
+     "is_array": false,
+     "object_type": "process",
+     "requirement": "recommended",
+     "type": "object"
+    },
+    "session": {
+     "is_array": false,
+     "object_type": "session",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "user": {
+     "is_array": false,
+     "object_type": "user",
+     "requirement": "recommended",
+     "type": "object"
+    }
+   },
+   "caption": "Actor",
+   "constraints": {
+    "at_least_one": [
+     "process",
+     "user",
+     "invoked_by",
+     "session",
+     "app_name",
+     "app_uid"
+    ]
+   }
+  },
+  "api": {
+   "attributes": {
+    "group": {
+     "is_array": false,
+     "object_type": "group",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "operation": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "required",
+     "type": "string_t"
+    },
+    "request": {
+     "is_array": false,
+     "object_type": "request",
+     "requirement": "recommended",
+     "type": "object"
+    },
+    "response": {
+     "is_array": false,
+     "object_type": "response",
+     "requirement": "recommended",
+     "type": "object"
+    },
+    "service": {
+     "is_array": false,
+     "object_type": "service",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "version": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    }
+   },
+   "caption": "API"
+  },
+  "metadata": {
+   "attributes": {
+    "correlation_uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "event_code": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "extension": {
+     "is_array": false,
+     "object_type": "extension",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "extensions": {
+     "is_array": true,
+     "object_type": "extension",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "labels": {
+     "base_type": "string_t",
+     "is_array": true,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "log_level": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "log_name": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "log_provider": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "log_version": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "logged_time": {
+     "base_type": "long_t",
+     "is_array": false,
+     "requirement": "optional",
+     "type": "timestamp_t"
+    },
+    "loggers": {
+     "is_array": true,
+     "object_type": "logger",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "modified_time": {
+     "base_type": "long_t",
+     "is_array": false,
+     "requirement": "optional",
+     "type": "timestamp_t"
+    },
+    "original_time": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "processed_time": {
+     "base_type": "long_t",
+     "is_array": false,
+     "requirement": "optional",
+     "type": "timestamp_t"
+    },
+    "product": {
+     "is_array": false,
+     "object_type": "product",
+     "requirement": "required",
+     "type": "object"
+    },
+    "profiles": {
+     "base_type": "string_t",
+     "is_array": true,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "sequence": {
+     "base_type": "integer_t",
+     "is_array": false,
+     "requirement": "optional",
+     "type": "integer_t"
+    },
+    "tenant_uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "version": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "required",
+     "type": "string_t"
+    }
+   },
+   "caption": "Metadata"
+  },
+  "network_endpoint": {
+   "attributes": {
+    "agent_list": {
+     "is_array": true,
+     "object_type": "agent",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "autonomous_system": {
+     "is_array": false,
+     "object_type": "autonomous_system",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "domain": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "hostname": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "regex": "^(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9\\-]*[A-Za-z0-9])$",
+     "requirement": "recommended",
+     "type": "hostname_t"
+    },
+    "hw_info": {
+     "is_array": false,
+     "object_type": "device_hw_info",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "instance_uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "interface_name": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "interface_uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "intermediate_ips": {
+     "base_type": "string_t",
+     "is_array": true,
+     "max_len": 40,
+     "regex": "((^\\s*((([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]).){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]))\\s*$)|(^\\s*((([0-9A-Fa-f]{1,4}:){7}([0-9A-Fa-f]{1,4}|:))|(([0-9A-Fa-f]{1,4}:){6}(:[0-9A-Fa-f]{1,4}|((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){5}(((:[0-9A-Fa-f]{1,4}){1,2})|:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){4}(((:[0-9A-Fa-f]{1,4}){1,3})|((:[0-9A-Fa-f]{1,4})?:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){3}(((:[0-9A-Fa-f]{1,4}){1,4})|((:[0-9A-Fa-f]{1,4}){0,2}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){2}(((:[0-9A-Fa-f]{1,4}){1,5})|((:[0-9A-Fa-f]{1,4}){0,3}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){1}(((:[0-9A-Fa-f]{1,4}){1,6})|((:[0-9A-Fa-f]{1,4}){0,4}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(:(((:[0-9A-Fa-f]{1,4}){1,7})|((:[0-9A-Fa-f]{1,4}){0,5}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:)))(%.+)?\\s*$))",
+     "requirement": "optional",
+     "type": "ip_t"
+    },
+    "ip": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 40,
+     "regex": "((^\\s*((([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]).){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]))\\s*$)|(^\\s*((([0-9A-Fa-f]{1,4}:){7}([0-9A-Fa-f]{1,4}|:))|(([0-9A-Fa-f]{1,4}:){6}(:[0-9A-Fa-f]{1,4}|((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){5}(((:[0-9A-Fa-f]{1,4}){1,2})|:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){4}(((:[0-9A-Fa-f]{1,4}){1,3})|((:[0-9A-Fa-f]{1,4})?:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){3}(((:[0-9A-Fa-f]{1,4}){1,4})|((:[0-9A-Fa-f]{1,4}){0,2}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){2}(((:[0-9A-Fa-f]{1,4}){1,5})|((:[0-9A-Fa-f]{1,4}){0,3}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){1}(((:[0-9A-Fa-f]{1,4}){1,6})|((:[0-9A-Fa-f]{1,4}){0,4}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(:(((:[0-9A-Fa-f]{1,4}){1,7})|((:[0-9A-Fa-f]{1,4}){0,5}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:)))(%.+)?\\s*$))",
+     "requirement": "recommended",
+     "type": "ip_t"
+    },
+    "location": {
+     "is_array": false,
+     "object_type": "location",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "mac": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 32,
+     "regex": "^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$",
+     "requirement": "optional",
+     "type": "mac_t"
+    },
+    "name": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "os": {
+     "is_array": false,
+     "object_type": "os",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "owner": {
+     "is_array": false,
+     "object_type": "user",
+     "requirement": "recommended",
+     "type": "object"
+    },
+    "port": {
+     "base_type": "integer_t",
+     "is_array": false,
+     "range": [
+      0,
+      65535
+     ],
+     "requirement": "recommended",
+     "type": "port_t"
+    },
+    "proxy_endpoint": {
+     "is_array": false,
+     "object_type": "network_proxy",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "subnet_uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "svc_name": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "type": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "type_id": {
+     "base_type": "integer_t",
+     "enum": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      99
+     ],
+     "is_array": false,
+     "requirement": "recommended",
+     "type": "integer_t"
+    },
+    "uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "vlan_uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "vpc_uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "zone": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    }
+   },
+   "caption": "Network Endpoint",
+   "constraints": {
+    "at_least_one": [
+     "ip",
+     "uid",
+     "name",
+     "hostname",
+     "svc_name",
+     "instance_uid",
+     "interface_uid",
+     "interface_name"
+    ]
+   }
+  },
+  "product": {
+   "attributes": {
+    "cpe_name": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "feature": {
+     "is_array": false,
+     "object_type": "feature",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "lang": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "name": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "path": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "url_string": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "url_t"
+    },
+    "vendor_name": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "required",
+     "type": "string_t"
+    },
+    "version": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    }
+   },
+   "caption": "Product",
+   "constraints": {
+    "at_least_one": [
+     "name",
+     "uid"
+    ]
+   }
+  },
+  "request": {
+   "attributes": {
+    "containers": {
+     "is_array": true,
+     "object_type": "container",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "data": {
+     "base_type": "json_t",
+     "is_array": false,
+     "requirement": "optional",
+     "type": "json_t"
+    },
+    "flags": {
+     "base_type": "string_t",
+     "is_array": true,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "required",
+     "type": "string_t"
+    }
+   },
+   "caption": "Request Elements"
+  },
+  "service": {
+   "attributes": {
+    "labels": {
+     "base_type": "string_t",
+     "is_array": true,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "name": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "version": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    }
+   },
+   "caption": "Service",
+   "constraints": {
+    "at_least_one": [
+     "name",
+     "uid"
+    ]
+   }
+  },
+  "user": {
+   "attributes": {
+    "account": {
+     "is_array": false,
+     "object_type": "account",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "credential_uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "domain": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "email_addr": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "regex": "^[a-zA-Z0-9!#$%&'*+-/=?^_`{|}~.]+@[a-zA-Z0-9-]+\\.[a-zA-Z0-9-.]+$",
+     "requirement": "optional",
+     "type": "email_t"
+    },
+    "full_name": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "groups": {
+     "is_array": true,
+     "object_type": "group",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "ldap_person": {
+     "is_array": false,
+     "object_type": "ldap_person",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "name": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "org": {
+     "is_array": false,
+     "object_type": "organization",
+     "requirement": "optional",
+     "type": "object"
+    },
+    "risk_level": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "risk_level_id": {
+     "base_type": "integer_t",
+     "enum": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      99
+     ],
+     "is_array": false,
+     "requirement": "optional",
+     "type": "integer_t"
+    },
+    "risk_score": {
+     "base_type": "integer_t",
+     "is_array": false,
+     "requirement": "optional",
+     "type": "integer_t"
+    },
+    "type": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    },
+    "type_id": {
+     "base_type": "integer_t",
+     "enum": [
+      0,
+      1,
+      2,
+      3,
+      99
+     ],
+     "is_array": false,
+     "requirement": "recommended",
+     "type": "integer_t"
+    },
+    "uid": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "recommended",
+     "type": "string_t"
+    },
+    "uid_alt": {
+     "base_type": "string_t",
+     "is_array": false,
+     "max_len": 65535,
+     "requirement": "optional",
+     "type": "string_t"
+    }
+   },
+   "caption": "User",
+   "constraints": {
+    "at_least_one": [
+     "account",
+     "name",
+     "uid"
+    ]
+   }
+  }
+ },
+ "ocsf_version": "1.3.0",
+ "source": {
+  "files": [
+   {
+    "path": "dictionary.json",
+    "sha256": "53b2921e73115856a7160bfd2811a1787fdbd51ec5d0de488c630ec8224ff115"
+   },
+   {
+    "path": "version.json",
+    "sha256": "28096d7ac3beb64d4f6fc4c07196d4725f489e7e9b82109ca7d8b3aed823effb"
+   },
+   {
+    "path": "categories.json",
+    "sha256": "aac736c3d04a08d8d7c6d339d334cba6e275006412c43b4fea397206caed7aeb"
+   },
+   {
+    "path": "events/base_event.json",
+    "sha256": "6228ee7fe2e181e5d778d31bf9349c5d77764c54fac3d3af2fb1f99694857af5"
+   },
+   {
+    "path": "includes/classification.json",
+    "sha256": "d30e9e6bda05ede3b9351a9b9c726009a40c73175a36cfce7e5d6d78c7b375c9"
+   },
+   {
+    "path": "includes/occurrence.json",
+    "sha256": "8d534b02e1608e5a1e59e1ea9404c55cdb3db5979e1af0484fa95c799f09cd21"
+   },
+   {
+    "path": "events/application/application.json",
+    "sha256": "6e8ec836bb921496c3deebbd7a112b0f414727551d626637d280bb5900b45c15"
+   },
+   {
+    "path": "events/application/api.json",
+    "sha256": "655feb39d48d02b31f8a8006e044126fd15c6a8a4ec6887b0d5e99c6cbe80385"
+   },
+   {
+    "path": "objects/metadata.json",
+    "sha256": "5ff175dc2134787b32607c02bf1dba9b22fbfd2452d6a6fc84ee0a3d0c633620"
+   },
+   {
+    "path": "objects/product.json",
+    "sha256": "892c86414baf8eab9d41fbd8617e99f5d48b224ea0567d6e3a12c69455f63be1"
+   },
+   {
+    "path": "objects/_entity.json",
+    "sha256": "c769b678779f049b1059bdbe27357409116f4fa9ffa149d048f05e29b88fed39"
+   },
+   {
+    "path": "objects/actor.json",
+    "sha256": "e6aff4dd18575d2f1086d16bf29f2acf7de4ce51709c37bc07be360f0a203bec"
+   },
+   {
+    "path": "objects/user.json",
+    "sha256": "309bb62f10e1ef06e331c732b94afbfcf0d8a24038dd530258497db7c596875d"
+   },
+   {
+    "path": "objects/api.json",
+    "sha256": "5da889d9b2d6317f771d69adb8eb73f1c85dcd7d405bc0ea156bfd7837a5ae3d"
+   },
+   {
+    "path": "objects/network_endpoint.json",
+    "sha256": "83e4f28897f1aed9f746dd0e6ca93c6ff165efe63740f7b42b9996ff3ad27955"
+   },
+   {
+    "path": "objects/endpoint.json",
+    "sha256": "7dda2999532fdd90a1d9261040d68e5c36207e56ce669c28b55a56c462c7e66d"
+   },
+   {
+    "path": "objects/service.json",
+    "sha256": "661c1fed8102f45ad47521623327462b8e7133228f4ab3da038ea5976957a20c"
+   },
+   {
+    "path": "objects/request.json",
+    "sha256": "2f744c4f40ee19c83a2e49eb31a1da9d1399f394a81daf172889c3f0298ad327"
+   }
+  ],
+  "raw_base_url": "https://raw.githubusercontent.com/ocsf/ocsf-schema/v1.3.0/",
+  "repository": "https://github.com/ocsf/ocsf-schema",
+  "retrieved": "2026-12-07",
+  "tag": "v1.3.0"
+ },
+ "types": {
+  "boolean_t": {},
+  "bytestring_t": {
+   "type": "string_t"
+  },
+  "datetime_t": {
+   "regex": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(Z|[\\+-]\\d{2}:\\d{2})?$",
+   "type": "string_t"
+  },
+  "email_t": {
+   "regex": "^[a-zA-Z0-9!#$%&'*+-/=?^_`{|}~.]+@[a-zA-Z0-9-]+\\.[a-zA-Z0-9-.]+$",
+   "type": "string_t"
+  },
+  "file_hash_t": {
+   "max_len": 64,
+   "type": "string_t"
+  },
+  "file_name_t": {
+   "type": "string_t"
+  },
+  "float_t": {},
+  "hostname_t": {
+   "regex": "^(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\\-]*[a-zA-Z0-9])\\.)*([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9\\-]*[A-Za-z0-9])$",
+   "type": "string_t"
+  },
+  "integer_t": {},
+  "ip_t": {
+   "max_len": 40,
+   "regex": "((^\\s*((([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]).){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]))\\s*$)|(^\\s*((([0-9A-Fa-f]{1,4}:){7}([0-9A-Fa-f]{1,4}|:))|(([0-9A-Fa-f]{1,4}:){6}(:[0-9A-Fa-f]{1,4}|((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){5}(((:[0-9A-Fa-f]{1,4}){1,2})|:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){4}(((:[0-9A-Fa-f]{1,4}){1,3})|((:[0-9A-Fa-f]{1,4})?:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){3}(((:[0-9A-Fa-f]{1,4}){1,4})|((:[0-9A-Fa-f]{1,4}){0,2}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){2}(((:[0-9A-Fa-f]{1,4}){1,5})|((:[0-9A-Fa-f]{1,4}){0,3}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){1}(((:[0-9A-Fa-f]{1,4}){1,6})|((:[0-9A-Fa-f]{1,4}){0,4}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:))|(:(((:[0-9A-Fa-f]{1,4}){1,7})|((:[0-9A-Fa-f]{1,4}){0,5}:((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}))|:)))(%.+)?\\s*$))",
+   "type": "string_t"
+  },
+  "json_t": {},
+  "long_t": {},
+  "mac_t": {
+   "max_len": 32,
+   "regex": "^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$",
+   "type": "string_t"
+  },
+  "port_t": {
+   "range": [
+    0,
+    65535
+   ],
+   "type": "integer_t"
+  },
+  "process_name_t": {
+   "type": "string_t"
+  },
+  "resource_uid_t": {
+   "max_len": 64,
+   "type": "string_t"
+  },
+  "string_t": {
+   "max_len": 65535
+  },
+  "subnet_t": {
+   "max_len": 42,
+   "type": "string_t"
+  },
+  "timestamp_t": {
+   "type": "long_t"
+  },
+  "url_t": {
+   "type": "string_t"
+  },
+  "username_t": {
+   "type": "string_t"
+  },
+  "uuid_t": {
+   "regex": "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+   "type": "string_t"
+  }
+ }
+}
