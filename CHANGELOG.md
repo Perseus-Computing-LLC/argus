@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `AppendOnlyLedger(signing_key=...)` without the ECDSA scheme now refuses any PEM private key
+  block, not only the three labels named in 0.1.0-alpha.14. An RSA (`RSA PRIVATE KEY`), DSA or
+  OpenSSH private key file was still taken as raw HMAC key material. Found in the independent
+  audit of 0.1.0-alpha.14.
+
 ## [0.1.0-alpha.14] - 2026-12-07
 
 ### Fixed
