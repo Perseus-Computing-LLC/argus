@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.15] - 2026-12-07
+
 ### Added
 - **SIEM export: `argus-export` (Python, `argus_ledger.siem`).** Reads a ledger through
   `AppendOnlyLedger.iter_events()` and never writes to it. Each record becomes an RFC 5424 syslog

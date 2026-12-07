@@ -73,11 +73,11 @@ hook async as well; `gateway_ref` still pairs the events.
 ## Step 1: Install
 
 `argus-hook` and `argus-mcp` are console scripts of the `argus-ledger` Python package. They ship from
-`0.1.0a14`:
+`0.1.0a15`:
 
 ```bash
-uv tool install "argus-ledger==0.1.0a14"
-# or: pipx install "argus-ledger==0.1.0a14"
+uv tool install "argus-ledger==0.1.0a15"
+# or: pipx install "argus-ledger==0.1.0a15"
 command -v argus-hook argus-mcp
 ```
 
