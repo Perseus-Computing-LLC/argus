@@ -273,10 +273,23 @@ def _ecdsa_p384_private_key_object(private_key: bytes) -> Any:
     if not isinstance(private_key, (bytes, bytearray, memoryview)):
         raise TypeError(f"an ECDSA P-384 signing key must be bytes, not {type(private_key).__name__}")
     private_key = bytes(private_key)
-    if not private_key.lstrip(b" \t\r\n").startswith(_PEM_PRIVATE_BEGIN):
+    try:
+        text = private_key.decode("ascii")
+    except UnicodeDecodeError:
         raise ValueError(
             "an ECDSA P-384 signing key is an unencrypted PEM PKCS#8 private key "
             "(-----BEGIN PRIVATE KEY-----); a public key, a raw scalar or another PEM label is not"
+        ) from None
+    lines = [line.strip(" \t\r") for line in text.strip(" \t\r\n").split("\n")]
+    if (
+        len(lines) < 3
+        or lines[0] != "-----BEGIN PRIVATE KEY-----"
+        or lines[-1] != "-----END PRIVATE KEY-----"
+        or any(line.startswith("-----") for line in lines[1:-1])
+    ):
+        raise ValueError(
+            "an ECDSA P-384 signing key is a single unencrypted PEM PKCS#8 private key block "
+            "(-----BEGIN PRIVATE KEY-----); a public key, a raw scalar, multiple PEM blocks, or another PEM label is not"
         )
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec

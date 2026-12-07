@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.14] - 2026-12-07
+
+### Fixed
+- **ECDSA P-384 key-parsing and scheme-guard hardening.**
+  - `AppendOnlyLedger(signing_key=...)` now refuses PEM private keys (`PRIVATE KEY`,
+    `ENCRYPTED PRIVATE KEY`, `EC PRIVATE KEY`) unless `signature_scheme="ecdsa-p384-sha384"` is
+    named, preventing callers from accidentally opening an HMAC ledger keyed with PEM bytes.
+  - `_ecdsa_p384_private_key_object` now enforces strict single-block PEM framing matching the
+    Rust crate (rejecting concatenated PEM blocks and leading/trailing non-whitespace text).
+- **Tests: all remaining Ed25519-dependent tests now skip cleanly under OpenSSL providers that do
+  not offer Ed25519.** Includes `tests/rv1110_v1_ed25519_verifier_split.py` plus the 19 tests across
+  `test_signing.py`, `test_hash_format.py`, `test_native_verifier.py`, `test_code_review_20261201.py`,
+  and the `review1_*` regression files, while preserving SHA-256 and HMAC assertions.
+
 ## [0.1.0-alpha.13] - 2026-12-06
 
 ### Added

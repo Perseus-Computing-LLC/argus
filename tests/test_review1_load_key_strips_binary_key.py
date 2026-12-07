@@ -7,7 +7,14 @@ file), so a failure proves the defect. ledger.py:390 returns fh.read().strip().
 
 import os
 
-from argus_ledger import AppendOnlyLedger
+import pytest
+
+from argus_ledger import AppendOnlyLedger, fips
+
+needs_ed25519 = pytest.mark.skipif(
+    not fips.ed25519_available(),
+    reason="the active OpenSSL provider does not offer Ed25519",
+)
 
 
 def _write_key(path, data):
@@ -16,6 +23,7 @@ def _write_key(path, data):
         fh.write(data)
 
 
+@needs_ed25519
 def test_control_key_without_edge_whitespace_roundtrips(tmp_path):
     seed = bytes(range(0x30, 0x50))  # 32 bytes, no whitespace at either end
     path = os.path.join(str(tmp_path), "seed.key")

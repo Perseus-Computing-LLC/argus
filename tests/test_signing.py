@@ -6,7 +6,10 @@ import stat
 import tempfile
 import unittest
 
-from argus_ledger import AppendOnlyLedger, compute_event_hash, sign_event_hash, sign_event_hash_ed25519, verify_signature
+from argus_ledger import AppendOnlyLedger, compute_event_hash, fips, sign_event_hash, sign_event_hash_ed25519, verify_signature
+
+_ED25519_AVAILABLE = fips.ed25519_available()
+_ED25519_SKIP_REASON = "the active OpenSSL provider does not offer Ed25519"
 
 KEY = b"k" * 32
 
@@ -91,6 +94,7 @@ class TestSigning(unittest.TestCase):
         os.chmod(kf, 0o600)
         self.assertEqual(AppendOnlyLedger.load_key(kf), KEY)
 
+    @unittest.skipUnless(_ED25519_AVAILABLE, _ED25519_SKIP_REASON)
     def test_ed25519_asymmetric_signatures_and_verification(self):
         from cryptography.hazmat.primitives.asymmetric import ed25519
         from cryptography.hazmat.primitives import serialization
@@ -148,6 +152,7 @@ class TestSigning(unittest.TestCase):
         with open(self.path, "w", encoding="utf-8") as fh:
             fh.writelines(json.dumps(ev) + "\n" for ev in events)
 
+    @unittest.skipUnless(_ED25519_AVAILABLE, _ED25519_SKIP_REASON)
     def test_the_public_key_alone_cannot_forge_an_ed25519_ledger(self):
         public = self._ed25519_chain()
         reader = AppendOnlyLedger(self.path, verify_key=public)
@@ -163,11 +168,13 @@ class TestSigning(unittest.TestCase):
                 self.assertFalse(report.valid)
                 self.assertEqual(report.first_broken_sequence, 1)
 
+    @unittest.skipUnless(_ED25519_AVAILABLE, _ED25519_SKIP_REASON)
     def test_a_verify_key_ledger_cannot_append(self):
         public = self._ed25519_chain(1)
         with self.assertRaises(PermissionError):
             AppendOnlyLedger(self.path, verify_key=public).append("t", "a", {})
 
+    @unittest.skipUnless(_ED25519_AVAILABLE, _ED25519_SKIP_REASON)
     def test_a_public_key_passed_as_signing_key_fails_with_a_hint(self):
         public = self._ed25519_chain(2)
         report = AppendOnlyLedger(self.path, signing_key=public).verify_chain()
@@ -180,8 +187,11 @@ class TestSigning(unittest.TestCase):
             AppendOnlyLedger(self.path, signing_key=KEY, verify_key=b"p" * 32)
         with self.assertRaises(ValueError):
             AppendOnlyLedger(self.path, verify_key=b"short")
+        if not _ED25519_AVAILABLE:
+            self.skipTest(_ED25519_SKIP_REASON)
         AppendOnlyLedger(self.path, verify_key=b"p" * 32, require_signature=True)  # a verify_key satisfies it
 
+    @unittest.skipUnless(_ED25519_AVAILABLE, _ED25519_SKIP_REASON)
     def test_verify_signature_uses_the_callers_scheme(self):
         public = self._ed25519_chain(1)
         event = AppendOnlyLedger(self.path, verify_key=public).head()
