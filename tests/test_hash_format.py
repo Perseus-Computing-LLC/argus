@@ -18,12 +18,16 @@ from argus_ledger import (
     compute_event_hash,
     compute_payload_digest,
     ed25519_public_key,
+    fips,
     sign_event_hash,
     sign_event_hash_ed25519,
     verify_event,
     verify_signature,
     verify_signature_ed25519,
 )
+
+_ED25519_AVAILABLE = fips.ed25519_available()
+_ED25519_SKIP_REASON = "the active OpenSSL provider does not offer Ed25519"
 
 KEY = b"k" * 32
 IDENTITY_POINT = bytes.fromhex("01" + "00" * 31)  # small-order Ed25519 point (the neutral element)
@@ -92,6 +96,8 @@ class TestHashFormat(unittest.TestCase):
             {},
         )
         self.assertEqual(h2, "27d2430b331e10c1899d323d86bf12ccadc7e8b07772d3941707717cc8a05273")
+        if not _ED25519_AVAILABLE:
+            self.skipTest(_ED25519_SKIP_REASON)
         seed = bytes([7]) * 32
         self.assertEqual(
             ed25519_public_key(seed).hex(), "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
@@ -274,6 +280,7 @@ class TestSignatureHardening(unittest.TestCase):
             _write(path, records)
             self.assertFalse(ledger.verify_chain().valid)
 
+    @unittest.skipUnless(_ED25519_AVAILABLE, _ED25519_SKIP_REASON)
     def test_only_the_canonical_signature_encoding_verifies(self):
         seed = bytes([7]) * 32
         public = ed25519_public_key(seed)
@@ -289,16 +296,18 @@ class TestSignatureHardening(unittest.TestCase):
             self.assertFalse(verify_signature_ed25519(self._event(variant), public), variant)
 
     def test_signatures_are_domain_separated_from_format_2_on(self):
+        tagged_mac = hmac.new(KEY, SIGNATURE_DOMAIN + ("ab" * 32).encode(), hashlib.sha256).hexdigest()
+        self.assertEqual(sign_event_hash("ab" * 32, KEY), tagged_mac)
+        self.assertTrue(verify_signature(self._event(tagged_mac), KEY))
+        self.assertFalse(verify_signature(self._event(sign_event_hash("ab" * 32, KEY, hash_version=1)), KEY))
+
+        if not _ED25519_AVAILABLE:
+            self.skipTest(_ED25519_SKIP_REASON)
         seed = bytes([7]) * 32
         public = ed25519_public_key(seed)
         untagged = sign_event_hash_ed25519("ab" * 32, seed, hash_version=1)
         self.assertFalse(verify_signature_ed25519(self._event(untagged), public))
         self.assertTrue(verify_signature_ed25519(self._event(untagged, hash_version=1), public))
-
-        tagged_mac = hmac.new(KEY, SIGNATURE_DOMAIN + ("ab" * 32).encode(), hashlib.sha256).hexdigest()
-        self.assertEqual(sign_event_hash("ab" * 32, KEY), tagged_mac)
-        self.assertTrue(verify_signature(self._event(tagged_mac), KEY))
-        self.assertFalse(verify_signature(self._event(sign_event_hash("ab" * 32, KEY, hash_version=1)), KEY))
 
 
 class TestTailHandling(unittest.TestCase):

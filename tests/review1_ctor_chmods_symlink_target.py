@@ -11,7 +11,14 @@ chmod any file it owns.
 import os
 import stat
 
-from argus_ledger import AppendOnlyLedger
+import pytest
+
+from argus_ledger import AppendOnlyLedger, fips
+
+needs_ed25519 = pytest.mark.skipif(
+    not fips.ed25519_available(),
+    reason="the active OpenSSL provider does not offer Ed25519",
+)
 
 
 def test_control_regular_ledger_file_made_owner_only(tmp_path):
@@ -23,6 +30,7 @@ def test_control_regular_ledger_file_made_owner_only(tmp_path):
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600  # documented: existing ledger made owner-only
 
 
+@needs_ed25519
 def test_attack_symlink_target_mode_untouched(tmp_path):
     shared = tmp_path / "elsewhere"
     shared.mkdir()
