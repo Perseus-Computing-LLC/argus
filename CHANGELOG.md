@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.16] - 2026-12-24
+
 ### Changed
 - **`argus-hook` starts in about 28 ms instead of about 96 ms** (CPython 3.12 with compiled bytecode, one
   `PreToolUse` event, process start to exit; the bare interpreter is 8 to 9 ms of that). The hook runs

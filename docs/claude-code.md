@@ -86,13 +86,13 @@ starts. The two post hooks run with `"async": true`, so they never hold up the t
 
 ## Step 1: Install
 
-`argus-hook` and `argus-mcp` are console scripts of the `argus-ledger` Python package. They ship from
-`0.1.0a15`:
+`argus-hook`, `argus-mcp` and `argus-verify-py` are console scripts of the `argus-ledger` Python package. The
+first two ship from `0.1.0a12`, `argus-verify-py` and the faster hook from `0.1.0a16`:
 
 ```bash
-uv tool install "argus-ledger==0.1.0a15"
-# or: pipx install "argus-ledger==0.1.0a15"
-command -v argus-hook argus-mcp
+uv tool install "argus-ledger==0.1.0a16"
+# or: pipx install "argus-ledger==0.1.0a16"
+command -v argus-hook argus-mcp argus-verify-py
 ```
 
 Install it as a tool (`uv tool` or `pipx`) rather than through `uvx` in the hook command: `uvx` resolves the

@@ -9,7 +9,7 @@ pydantic, which the record models and ProofWeave need and which is most of what 
 from importlib import import_module
 from typing import TYPE_CHECKING, Any, List
 
-__version__ = "0.1.0a15"
+__version__ = "0.1.0a16"
 
 #: Public name -> submodule that defines it.
 _EXPORTS = {
