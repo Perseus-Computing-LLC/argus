@@ -106,9 +106,10 @@ print(hasattr(module, "AuditEvent"))
 
 @pytest.mark.parametrize("module", MODULES)
 def test_the_changelog_names_every_module_and_dir_in_the_stated_limit(tmp_path, module):
-    unreleased = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split("\n## [")[1].split())
-    assert f"`argus_ledger.{module}`" in unreleased and "`dir()`" in unreleased
-    assert "Two things differ" not in unreleased
+    log = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
+    limit = log[log.index("Until a model is first used in the process"):][:900]   # the entry, in whichever release
+    assert f"`argus_ledger.{module}`" in limit and "`dir()`" in limit
+    assert "Two things differ" not in log
     assert _child(_STAR.format(first="", module=module), tmp_path) == ["False", "False", "True"]
 
 
