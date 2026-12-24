@@ -252,7 +252,7 @@ def test_help_prints_with_a_non_ascii_state_directory_on_an_ascii_stdout(command
     assert done.returncode == 0 and b"caf" in done.stdout and b"Traceback" not in done.stderr
 
 
-def test_control_help_with_a_non_ascii_state_directory_on_a_utf8_stdout():
+def test_help_writes_the_default_path_in_ascii_on_a_utf8_stdout_too():
     done = _run("--help", XDG_STATE_HOME="/srv/caf\u00e9", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     assert done.returncode == 0 and b"/srv/caf\\xe9" in done.stdout   # ASCII on every terminal
 
