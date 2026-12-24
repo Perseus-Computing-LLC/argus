@@ -22,6 +22,8 @@ jobs:
   native:
     name: argus_ledger_native wheel (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    # These builds take about two minutes. Without a limit a stuck step holds the runner for six hours.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
