@@ -136,7 +136,7 @@ def export(opts: argparse.Namespace, ledger_path: str, out_binary) -> int:
         raise UsageError("--output names the ledger itself; the exporter never writes to the ledger")
     format_one = _formatter(opts, ledger_path)
 
-    ledger = AppendOnlyLedger(ledger_path)
+    ledger = AppendOnlyLedger(ledger_path, tighten_mode=False)   # a reader: the mode is the owner's to set
     end = opts.end
     verified_head: Optional[str] = None
     verified_total = 0

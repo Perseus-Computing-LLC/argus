@@ -1016,6 +1016,7 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         )
 
     def head(self) -> Optional[AuditEvent]:
+        _model("AuditEvent")   # here, not under the handler below: a failed import is not a corrupt record
         try:
             fd = os.open(self.ledger_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         except FileNotFoundError:
@@ -1080,6 +1081,7 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         A non-blank line that does not parse raises ``LedgerCorruptionError`` whose
         ``position`` is the count of non-blank lines up to and including it: the chain
         position the record should occupy, never a value read from the record."""
+        _model("AuditEvent")   # as in head(): outside the handler that reports a malformed record
         with contextlib.closing(_snapshot_lines(self.ledger_path)) as lines:
             position = 0
             for line_no, line in enumerate(lines, start=1):

@@ -6,7 +6,11 @@ codes of the Rust ``argus-verify`` binary:
 
 * ``0``: the chain is valid and every anchor given is in it;
 * ``1``: integrity violation (malformed record, broken hash, link, sequence, timestamp or anchor);
-* ``2``: usage error, or the ledger or an anchor file is missing or unreadable.
+* ``2``: no verdict: usage error, the ledger or an anchor file is missing or unreadable, or the
+  verifier could not be loaded.
+
+The exit code is the verdict whatever becomes of the output: a closed, broken or full stdout or
+stderr loses text, never the code.
 
 The name differs from the Rust binary on purpose: an image or a PATH that holds both must not have one
 replace the other. The options below mean what they mean there; the Rust binary has more (signature
@@ -35,7 +39,7 @@ import warnings
 from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
 from .fips import FipsRequiredError
-from .hook import default_ledger_path
+from .hook import default_ledger_path, help_text
 from .protocols import LedgerError
 
 EXIT_OK = 0
@@ -43,8 +47,7 @@ EXIT_INTEGRITY = 1
 EXIT_USAGE = 2
 MAX_ANCHOR_FILE_BYTES = 16 << 20
 _HASH = re.compile(r"[0-9a-f]{64}")
-_SEQUENCE = re.compile(r"[1-9][0-9]{0,19}")
-_CUTOFF = re.compile(r"\+?[0-9]+", re.ASCII)   # what Rust's u64 parser takes
+_DECIMAL = re.compile(r"\+?[0-9]+")   # what Rust's u64 parser takes: a sign and leading zeros are allowed
 _U64_MAX = 2 ** 64 - 1
 
 Anchor = Tuple[int, str]
@@ -52,6 +55,18 @@ Anchor = Tuple[int, str]
 
 class UsageError(Exception):
     """A problem with the command line or a file it names (exit 2), not with the chain."""
+
+
+def _u64(text: str) -> Optional[int]:
+    """Decimal ``text`` as Rust's ``u64`` parser reads it, or ``None`` when it is not one. The digits
+    are counted before ``int()`` sees them: past 4300 of them ``int()`` raises instead of answering."""
+    if not _DECIMAL.fullmatch(text):
+        return None
+    digits = text.lstrip("+").lstrip("0") or "0"
+    if len(digits) > 20:
+        return None
+    value = int(digits)
+    return value if value <= _U64_MAX else None
 
 
 def _anchor(sequence: Any, digest: Any, where: str) -> Anchor:
@@ -65,9 +80,10 @@ def _anchor(sequence: Any, digest: Any, where: str) -> Anchor:
 def parse_anchor(text: str) -> Anchor:
     """``SEQ:HASH`` as the Rust binary takes it."""
     sequence, sep, digest = text.partition(":")
-    if not sep or not _SEQUENCE.fullmatch(sequence):
+    position = _u64(sequence) if sep else None
+    if not position:
         raise UsageError("--anchor: expected <SEQ>:<HASH> with SEQ a positive integer")
-    return _anchor(int(sequence), digest, "--anchor")
+    return _anchor(position, digest, "--anchor")
 
 
 def load_anchor_file(path: str) -> List[Anchor]:
@@ -87,6 +103,8 @@ def load_anchor_file(path: str) -> List[Anchor]:
         with os.fdopen(fd, "rb") as fh:
             fd = -1
             raw = fh.read(MAX_ANCHOR_FILE_BYTES + 1)
+    except OSError as exc:   # it opened and does not read; without this the caller blames the ledger
+        raise UsageError(f"anchor file error: {path}: {exc.strerror or exc}") from exc
     finally:
         if fd >= 0:
             os.close(fd)
@@ -180,9 +198,29 @@ def _plain(text: object) -> str:
 
 def _cutoff(text: str) -> int:
     """``--legacy-timestamps-before`` as the Rust binary reads it: decimal digits, 1 to 2**64 - 1."""
-    if not _CUTOFF.fullmatch(text) or not 1 <= int(text) <= _U64_MAX:
+    value = _u64(text)
+    if not value:
         raise UsageError("--legacy-timestamps-before must be an integer from 1 to 2**64 - 1")
-    return int(text)
+    return value
+
+
+def _emit(stream: Optional[TextIO], lines: Sequence[str]) -> None:
+    """Write ``lines`` to ``stream`` and flush, or do nothing when that cannot be done. A stream that
+    was closed before the start is ``None`` here (and ``print(file=None)`` would write to stdout); a
+    reader that left, a full device or a closed file raises. None of it changes the verdict."""
+    if stream is None or not lines:
+        return
+    try:
+        stream.write("".join(line + "\n" for line in lines))
+        stream.flush()
+    except (OSError, ValueError):
+        # What is still buffered would fail again when the interpreter flushes at exit, and turn the
+        # exit code into 120: point the descriptor somewhere that takes it.
+        if stream is sys.stdout or stream is sys.stderr:
+            try:
+                os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+            except (OSError, ValueError):
+                pass
 
 
 def main(argv: Optional[Sequence[str]] = None, *, stdout: Optional[TextIO] = None,
@@ -191,13 +229,14 @@ def main(argv: Optional[Sequence[str]] = None, *, stdout: Optional[TextIO] = Non
     stderr = stderr if stderr is not None else sys.stderr
     parser = argparse.ArgumentParser(
         prog="argus-verify-py",
+        allow_abbrev=False,   # as the Rust binary: ``--js`` is not ``--json``
         description="Verify an Argus ledger's hash chain. Exit 0 valid, 1 integrity violation, 2 usage or "
                     "file error. Without --anchor a rewritten chain passes; see the module docstring.",
     )
     parser.add_argument("ledger", nargs="?", help="ledger file")
     parser.add_argument("--ledger", dest="ledger_option", action="append", default=[], metavar="PATH",
                         help="ledger file (default: $ARGUS_LEDGER_PATH, then $ARGUS_AUDIT_PATH, then %s)"
-                             % default_ledger_path().replace("%", "%%"))
+                             % help_text(default_ledger_path()))
     parser.add_argument("--anchor", action="append", default=[], metavar="SEQ:HASH",
                         help="the chain must hold this event hash at this sequence (repeatable)")
     parser.add_argument("--anchor-file", action="append", default=[], metavar="PATH",
@@ -229,43 +268,40 @@ def main(argv: Optional[Sequence[str]] = None, *, stdout: Optional[TextIO] = Non
             anchors.extend(load_anchor_file(anchor_file))
         _require_ledger_file(path)
         report = verify(path, anchors, cutoff)
-    except (UsageError, FipsRequiredError, OSError) as exc:   # the Rust binary exits 2 for each of these too
-        unread = isinstance(exc, OSError)
-        detail = f"cannot read the ledger: {exc.strerror or exc}" if unread else str(exc)
+    except (UsageError, FipsRequiredError, OSError, ImportError) as exc:
+        # No verdict was reached, so never 1. The Rust binary exits 2 for the first three as well.
+        if isinstance(exc, OSError):
+            kind, detail = "io", f"cannot read the ledger: {exc.strerror or exc}"
+        elif isinstance(exc, ImportError):   # the report model needs pydantic
+            kind, detail = "environment", f"cannot load the verifier: {exc}"
+        else:
+            kind, detail = "usage", str(exc)
         if "--json" in raw_args:
-            print(json.dumps({"valid": False, "error": "io" if unread else "usage", "error_detail": detail}),
-                  file=stdout)
-        print(f"Error: {detail}", file=stderr)
+            _emit(stdout, [json.dumps({"valid": False, "error": kind, "error_detail": detail})])
+        _emit(stderr, [f"Error: {_plain(detail)}"])
         return EXIT_USAGE
 
     report["ledger"] = path
-    try:
-        if args.json:
-            print(json.dumps(report, sort_keys=True), file=stdout)
-        elif report["valid"]:
-            count = report["total_events"]
-            print(f"OK: {count} event{'' if count == 1 else 's'}, chain valid (verifier: {report['verifier']})",
-                  file=stdout)
-            if count:
-                print(f"head: {count}:{report['head_hash']}", file=stdout)
-            if report["anchors_checked"]:
-                print(f"anchors: {report['anchors_checked']} checked", file=stdout)
-            else:
-                print("anchors: none given; this shows internal consistency only", file=stdout)
-            for text in report["warnings"]:
-                print(f"warning: {_plain(text)}", file=stdout)
+    if args.json:
+        lines = [json.dumps(report, sort_keys=True)]
+    elif report["valid"]:
+        count = report["total_events"]
+        lines = [f"OK: {count} event{'' if count == 1 else 's'}, chain valid (verifier: {report['verifier']})"]
+        if count:
+            lines.append(f"head: {count}:{report['head_hash']}")
+        if report["anchors_checked"]:
+            lines.append(f"anchors: {report['anchors_checked']} checked")
         else:
-            at = report.get("first_broken_sequence")
-            where = f" (first broken sequence {at})" if at is not None else ""
-            print(f"FAIL: {_plain(report.get('error_detail') or 'chain is not valid')}{where}", file=stdout)
-        if not args.json:
-            print(f"ledger: {_plain(path)}", file=stdout)
-        stdout.flush()
-    except BrokenPipeError:   # the reader left (``| head -1``); the verdict is still the exit code
-        if stdout is sys.stdout:   # or the interpreter's own flush at exit fails and turns the code into 120
-            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            lines.append("anchors: none given; this shows internal consistency only")
+        lines.extend(f"warning: {_plain(text)}" for text in report["warnings"])
+    else:
+        at = report.get("first_broken_sequence")
+        where = f" (first broken sequence {at})" if at is not None else ""
+        lines = [f"FAIL: {_plain(report.get('error_detail') or 'chain is not valid')}{where}"]
+    if not args.json:
+        lines.append(f"ledger: {_plain(path)}")
+    _emit(stdout, lines)
     return EXIT_OK if report["valid"] else EXIT_INTEGRITY
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

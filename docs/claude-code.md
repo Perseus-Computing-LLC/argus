@@ -178,9 +178,11 @@ argus-verify ~/.local/state/argus/claude-code.jsonl     # Rust binary (cargo ins
 `argus-verify-py` ships in the same package as the hook (from `0.1.0a16`), so nothing else has to be built or
 downloaded. It exits 0 for a valid chain, 1 for an integrity violation and 2 for a usage or file error, as the
 Rust binary does, and takes the same `--anchor <SEQ>:<HASH>`, `--anchor-file <PATH>` and
-`--legacy-timestamps-before <SEQ>`. `--json` prints one JSON object, but its keys are the Python package's
-report, not the Rust binary's, so a script reads one or the other. It does not check signatures; the hook
-writes none. It only reads: it creates nothing and leaves the ledger's mode as it is.
+`--legacy-timestamps-before <SEQ>`. The exit code is the verdict even when the output cannot be written
+(a closed or broken pipe, a full disk), and 1 is given only when the chain was read and found broken: anything
+that stops the check before a verdict exits 2. `--json` prints one JSON object, but its keys are the Python
+package's report, not the Rust binary's, so a script reads one or the other. It does not check signatures; the
+hook writes none. It only reads: it creates nothing and leaves the ledger's mode as it is.
 
 On success it prints the head of the chain and the file it checked:
 

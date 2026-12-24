@@ -16,12 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     before still works, including `from argus_ledger import *` and `argus_ledger.ledger` without an
     explicit submodule import. `AuditEvent`, `ChainAnchor`, `ChainVerificationReport` and the ProofWeave
     classes load pydantic when first touched.
-  - Two things differ until a model is first used in the process (an append through
-    `AppendOnlyLedger.append`, a verify, or any read of a model name): `from argus_ledger.ledger import *`
-    leaves out the three model names, and `typing.get_type_hints` on a function annotated with one
-    raises `NameError`. Both work from the first use on, and `import argus_ledger.models` up front
+  - Until a model is first used in the process (an append through `AppendOnlyLedger.append`, a
+    verify, or any read of a model name), the three model names are not yet globals of
+    `argus_ledger.ledger`, `argus_ledger.hasher` and `argus_ledger.protocols`. In that state a star
+    import of one of those modules leaves the three names out, `dir()` and `inspect.getmembers()` on
+    it do not list them, and `typing.get_type_hints` on a function annotated with one raises
+    `NameError`. All of it works from the first use on, and `import argus_ledger.models` up front
     restores the old behaviour. `from argus_ledger.ledger import AuditEvent` (and the same from
-    `hasher` and `protocols`) works at any time.
+    `hasher` and `protocols`), `hasattr` and attribute access work at any time. A name patched or
+    assigned in one of those modules before the models load keeps the assigned value, and
+    `unittest.mock.patch` restores the real class when it ends.
   - A tail record with `sequence` 0 is still refused, now with the text `sequence must be at least 1`
     and a `ValueError` cause where it carried pydantic's text and a `ValidationError`.
   - `AppendOnlyLedger.append` is now a wrapper around one internal writer that returns the stored record
@@ -38,17 +42,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checked wherever `argus-hook` is installed, with no Rust toolchain. Exit codes are those of the Rust
   `argus-verify` binary (0 valid, 1 integrity violation, 2 usage or file error, including FIPS required
   and absent), and `--anchor <SEQ>:<HASH>` (repeatable), `--anchor-file <PATH>` and
-  `--legacy-timestamps-before <SEQ>` mean what they mean there. `--json` prints the Python package's
+  `--legacy-timestamps-before <SEQ>` mean what they mean there, with these differences: a malformed
+  anchor hash is a usage error (2) where the Rust binary reports a mismatch (1), `--anchor=VALUE` is
+  accepted, and with no ledger named the hook's default is checked where the Rust binary exits 2.
+  Exit 1 is given only for a verdict: a pydantic that fails to import, like any other reason no
+  verdict was reached, exits 2, and a closed, broken or full stdout or stderr loses text but never
+  changes the code. Options cannot be abbreviated. `--json` prints the Python package's
   report with `ledger`, `anchors_checked`, `head_sequence` and `warnings` added; its keys are not the
-  Rust binary's. The ledger is the argument, else `--ledger`, else `ARGUS_LEDGER_PATH`, else
-  `ARGUS_AUDIT_PATH`, else the hook's default; naming it twice or as an empty string is a usage error,
+  Rust binary's. With `--json`, an exit of 2 prints `{"valid": false, "error": ..., "error_detail": ...}`
+  with `error` one of `usage`, `io` or `environment`. The ledger is the argument, else `--ledger`, else
+  `ARGUS_LEDGER_PATH`, else `ARGUS_AUDIT_PATH` (an empty variable counts as unset), else the hook's
+  default; naming it twice or as an empty string is a usage error,
   and the verdict names the file that was checked. On success it prints the head as `SEQ:HASH`, the
   value to keep as the next anchor. It never creates or writes anything and leaves the ledger's mode
   alone, refuses an empty anchor set, and does not check signatures. The name differs from the Rust
   binary so that a PATH or image holding both keeps both. Also `python -m argus_ledger.verify_cli`.
 - `AppendOnlyLedger(..., tighten_mode=False)` opens a ledger without making the file owner-only, for
-  a reader that must change nothing about it. `argus-verify-py` and `argus-mcp` use it; a writer
-  still tightens the mode.
+  a reader that must change nothing about it. `argus-verify-py`, `argus-mcp` and `argus-export` use
+  it; a writer still tightens the mode. For `argus-mcp` and `argus-export` this is a change: until
+  now, opening a ledger to read it cleared the group and other permission bits, which also changed
+  the file's `ctime` and could lock out a collector reading through group permission.
+- With pydantic unimportable, `head()`, `len()`, `iter_events()` and `get_event()` raise the
+  `ImportError`. They reported an intact file as `LedgerCorruptionError: Malformed ... record`.
+- `argus-hook --help` and `argus-verify-py --help` print on a terminal whose encoding cannot show the
+  default path: the path is written in ASCII with escapes.
 - `argus_ledger.constants` holds `GENESIS_PREV_HASH` and `CURRENT_HASH_VERSION`; `argus_ledger.models`
   and the package still export both.
 

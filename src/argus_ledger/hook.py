@@ -226,6 +226,12 @@ def record(event: Dict[str, Any], ledger: AppendOnlyLedger, key: bytes) -> Any:
         return ledger._append_record(event_type, ACTOR, minimal_payload(event, refused))
 
 
+def help_text(path: str) -> str:
+    """``path`` for an argparse help string: ASCII (``--help`` must print on any terminal encoding)
+    and with ``%`` doubled, since argparse formats the string."""
+    return path.encode("unicode_escape").decode("ascii").replace("%", "%%")
+
+
 def main(argv: Optional[Sequence[str]] = None, *, stdin: Optional[TextIO] = None,
          stdout: Optional[TextIO] = None, stderr: Optional[TextIO] = None) -> int:
     del stdout   # nothing is printed on stdout: Claude Code would read it as hook output
@@ -233,9 +239,9 @@ def main(argv: Optional[Sequence[str]] = None, *, stdin: Optional[TextIO] = None
     stderr = stderr if stderr is not None else sys.stderr
     parser = argparse.ArgumentParser(prog="argus-hook", description="Record Claude Code tool calls in Argus.")
     parser.add_argument("--ledger", help="ledger file (default: $ARGUS_LEDGER_PATH, then %s)"
-                                         % default_ledger_path().replace("%", "%%"))
+                                         % help_text(default_ledger_path()))
     parser.add_argument("--key-file", help="digest key file (default: $ARGUS_HOOK_KEY_FILE, then %s)"
-                                           % default_key_path().replace("%", "%%"))
+                                           % help_text(default_key_path()))
     parser.add_argument("--fail-closed", action="store_true",
                         help="exit 2 (block the tool call) when a PreToolUse event cannot be recorded")
     args = parser.parse_args(list(argv) if argv is not None else None)

@@ -23,9 +23,11 @@ The exporter is Python standard library only (plus the package's existing depend
 - `--output` naming the ledger itself (including through a symlink) is refused.
 - The test suite hashes the ledger's bytes and reads its size and `mtime` before and after every
   format, with and without `--verify`, and requires them to match (`tests/test_siem_cli.py`).
-- One side effect comes from the ledger class, not the exporter. Opening an `AppendOnlyLedger` on
-  an existing file that group or others can access clears those permission bits (best effort).
-  `argus-mcp` and every other reader do the same. Content and `mtime` do not change; `ctime` does.
+- The exporter leaves the ledger's mode as it is (from `0.1.0a16`; before that, opening the ledger
+  cleared the group and other permission bits, which changed `ctime`). `argus-verify-py` and
+  `argus-mcp` leave it alone too. A writer (`argus-hook`, `AppendOnlyLedger.append`) still makes the
+  file owner-only, so a collector that reads through group permission needs the ledger copied or
+  the export run by the owner.
 - `--ledger PATH` (or `ARGUS_LEDGER_PATH`) is required. Unlike `argus-hook` and `argus-mcp`,
   the exporter has no built-in default path, so it never exports a ledger by accident.
 
