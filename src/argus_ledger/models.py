@@ -5,11 +5,8 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
-GENESIS_PREV_HASH = "0" * 64
-
-# Event hash format written by this version. Format 2 length-prefixes every field under a domain
-# tag (byte-identical to the Rust crate); format 1 joined fields with ':' and is verify-only.
-CURRENT_HASH_VERSION = 2
+from . import _lazy
+from .constants import CURRENT_HASH_VERSION, GENESIS_PREV_HASH  # noqa: F401  (re-exported)
 
 
 class AuditEvent(BaseModel):
@@ -86,3 +83,6 @@ class ChainVerificationReport(BaseModel):
             "(the Rust ChainVerifier through the argus_ledger_native extension)."
         ),
     )
+
+
+_lazy.publish(globals())

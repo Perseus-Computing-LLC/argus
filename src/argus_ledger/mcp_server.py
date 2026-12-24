@@ -104,7 +104,7 @@ class ArgusMCPServer:
     def _ledger(self) -> AppendOnlyLedger:
         if not os.path.isfile(self.ledger_path):
             raise ToolRefused(f"ledger file does not exist: {self.ledger_path}")
-        return AppendOnlyLedger(self.ledger_path)
+        return AppendOnlyLedger(self.ledger_path, tighten_mode=False)
 
     def handle_request(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         req_id = request.get("id")

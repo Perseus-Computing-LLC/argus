@@ -40,6 +40,9 @@ argus-hook = "argus_ledger.hook:main"
 argus-mcp = "argus_ledger.mcp_server:main"
 # Read-only SIEM export (RFC 5424 syslog, CEF, OCSF 1.3.0). See docs/siem-export.md.
 argus-export = "argus_ledger.siem:main"
+# The Python verifier with the exit codes of the Rust `argus-verify` binary; the name differs so a PATH
+# holding both keeps both. See docs/claude-code.md.
+argus-verify-py = "argus_ledger.verify_cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/argus_ledger", "src/argus"]
