@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterator, Optional, Protocol, runtime_checkable
-from .models import AuditEvent, ChainAnchor, ChainVerificationReport
+from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional, Protocol, runtime_checkable
+
+if TYPE_CHECKING:  # annotations only: importing the models imports pydantic
+    from .models import AuditEvent, ChainAnchor, ChainVerificationReport
 
 
 class LedgerError(Exception):

@@ -16,7 +16,7 @@ import re
 import stat
 import uuid
 import warnings
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple, Union
 from . import _native
 from . import fips as _fips
 from .hasher import (
@@ -36,7 +36,7 @@ from .hasher import (
     verify_signature_ecdsa_p384,
     verify_signature_ed25519,
 )
-from .models import CURRENT_HASH_VERSION, AuditEvent, ChainAnchor, ChainVerificationReport, GENESIS_PREV_HASH
+from .constants import CURRENT_HASH_VERSION, GENESIS_PREV_HASH
 from .protocols import AuditLedgerReader, AuditLedgerWriter, AuditVerifier, LedgerCorruptionError
 from .canonical import (
     MAX_STORED_PAYLOAD_DEPTH,
@@ -46,6 +46,22 @@ from .canonical import (
     validate_payload,
 )
 from .timestamps import timestamp_nanos
+
+if TYPE_CHECKING:
+    from .models import AuditEvent, ChainAnchor, ChainVerificationReport
+
+#: The three record models, resolved on first use. ``argus_ledger.models`` imports pydantic, which
+#: takes several hundred milliseconds; ``_append_record`` (the path ``argus-hook`` runs once per tool
+#: call) never touches them, so a process that only appends never pays for that import.
+_MODEL_NAMES = ("AuditEvent", "ChainAnchor", "ChainVerificationReport")
+
+
+def __getattr__(name: str) -> Any:
+    if name in _MODEL_NAMES:
+        from . import models
+
+        return getattr(models, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _TAIL_BLOCK = 1 << 16
 _U64_MAX = 2**64 - 1
@@ -443,9 +459,10 @@ def _nesting_depth(text: str) -> int:
     return deepest
 
 
-def _parse_record(record: Union[str, bytes]) -> AuditEvent:
-    """Parse one stored record: the one parse shared by ``head()``, the readers and the writer's tail
-    gate, so the writer never extends a record its own reader rejects. Any failure propagates.
+def _parse_record_fields(record: Union[str, bytes]) -> Dict[str, Any]:
+    """Parse one stored record into its members: the one parse shared by ``head()``, the readers and
+    the writer's tail gate, so the writer never extends a record its own reader rejects. Any failure
+    propagates. Standard library only; ``_parse_record`` wraps the result in an ``AuditEvent``.
 
     The rules are those of the Rust ``AuditEvent::from_json_line``, so both verifiers refuse the same
     lines: valid UTF-8; one JSON object with no line break inside it; exactly the members a writer
@@ -491,15 +508,52 @@ def _parse_record(record: Union[str, bytes]) -> AuditEvent:
         raise ValueError("signature must be a string or null")
     if "hash_version" in obj and (type(obj["hash_version"]) is not int or obj["hash_version"] not in (1, 2)):
         raise ValueError(f"unsupported hash_version {obj['hash_version']!r}")
-    return AuditEvent.model_validate(obj)
+    return obj
+
+
+def _parse_record(record: Union[str, bytes]) -> AuditEvent:
+    """``_parse_record_fields`` as an ``AuditEvent``. The model adds one rule to the member checks
+    above: ``sequence`` is at least 1."""
+    from .models import AuditEvent
+
+    return AuditEvent.model_validate(_parse_record_fields(record))
+
+
+def _parse_tail_fields(record: Union[str, bytes]) -> Dict[str, Any]:
+    """The writer's tail gate: accepts exactly the lines ``_parse_record`` accepts, without building
+    the model (``tests/test_fast_append.py`` holds the two to the same verdict)."""
+    obj = _parse_record_fields(record)
+    if obj["sequence"] < 1:
+        raise ValueError("sequence must be at least 1")
+    return obj
 
 
 def _is_record(line: bytes) -> bool:
     try:
-        _parse_record(line)
+        _parse_tail_fields(line)
     except Exception:
         return False
     return True
+
+
+#: Member order of a stored record: the order ``AuditEvent`` declares its fields in, which is the
+#: order every earlier release wrote.
+_RECORD_ORDER = (
+    "sequence", "event_id", "timestamp", "event_type", "actor", "payload", "prev_hash", "event_hash",
+    "signature", "hash_version",
+)
+
+
+def _record_json(record: Dict[str, Any]) -> str:
+    """One record as the line a writer stores: compact JSON, members in ``_RECORD_ORDER``, non-ASCII
+    text as UTF-8. Byte-identical to ``AuditEvent(**record).model_dump_json()``, which earlier
+    releases wrote (held to that by ``tests/test_fast_append.py``)."""
+    return json.dumps(
+        {name: record[name] for name in _RECORD_ORDER},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
 
 
 def _restore_length(fd: int, size: int, cause: BaseException) -> None:
@@ -771,6 +825,25 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         payload: Dict[str, Any],
         event_id: Optional[str] = None,
     ) -> AuditEvent:
+        record = self._append_record(event_type, actor, payload, event_id, _warn_stacklevel=4)
+        from .models import AuditEvent
+
+        return AuditEvent(**record)
+
+    def _append_record(
+        self,
+        event_type: str,
+        actor: str,
+        payload: Dict[str, Any],
+        event_id: Optional[str] = None,
+        *,
+        _warn_stacklevel: int = 3,
+    ) -> Dict[str, Any]:
+        """Everything ``append`` does, returning the stored record as a dict instead of an
+        ``AuditEvent``. This is the only writer: ``append`` wraps its result. It uses the standard
+        library alone (signing aside), so a short-lived process that only appends, such as
+        ``argus-hook``, does not import pydantic. ``_warn_stacklevel`` keeps a torn-tail warning
+        pointed at the code that asked for the append, through either entry."""
         if self._key is None and (self._ed25519_public_key is not None or self._ecdsa_p384_public_key is not None):
             raise PermissionError("this ledger was opened with verify_key: it can check signatures but not append")
         # Same gates as the Rust writer, before anything is locked or written. A caller's event_id
@@ -814,27 +887,27 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
                 # malformed timestamp. Extending (and signing onto) a tail the reader or the
                 # verifier rejects would chain new records to a head nobody can confirm.
                 try:
-                    last = _parse_record(tail)
+                    last = _parse_tail_fields(tail)
                 except Exception as exc:
                     raise LedgerCorruptionError(
                         "Cannot append to ledger with corrupted tail record at line "
                         f"{_count_records_fd(fd)}: {exc}"
                     ) from exc
-                last_instant = timestamp_nanos(last.timestamp)
+                last_instant = timestamp_nanos(last["timestamp"])
                 if last_instant is None:
                     raise LedgerCorruptionError(
                         "Cannot append to ledger with corrupted tail record at line "
-                        f"{_count_records_fd(fd)}: malformed timestamp {last.timestamp!r}"
+                        f"{_count_records_fd(fd)}: malformed timestamp {last['timestamp']!r}"
                     )
-                if last.sequence >= _U64_MAX:
+                if last["sequence"] >= _U64_MAX:
                     raise LedgerCorruptionError(
                         "Sequence overflow: cannot advance past u64::MAX"
                     )
-                sequence = last.sequence + 1
-                prev_hash = last.event_hash
+                sequence = last["sequence"] + 1
+                prev_hash = last["event_hash"]
 
             if torn:
-                self._set_aside_torn_tail(fd, torn_at, fragment)
+                self._set_aside_torn_tail(fd, torn_at, fragment, _warn_stacklevel)
                 size = torn_at
 
             # Strictly increasing within the ledger even if the host clock steps backwards
@@ -866,23 +939,23 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
             else:
                 sig = None
 
-            event = AuditEvent(
-                sequence=sequence,
-                event_id=eid,
-                timestamp=now_ts,
-                event_type=event_type,
-                actor=actor,
-                payload=payload,
-                prev_hash=prev_hash,
-                event_hash=event_hash,
-                signature=sig,
-                hash_version=CURRENT_HASH_VERSION,
-            )
+            record = {
+                "sequence": sequence,
+                "event_id": eid,
+                "timestamp": now_ts,
+                "event_type": event_type,
+                "actor": actor,
+                "payload": payload,
+                "prev_hash": prev_hash,
+                "event_hash": event_hash,
+                "signature": sig,
+                "hash_version": CURRENT_HASH_VERSION,
+            }
 
             # A record whose trailing newline was lost (torn write, manual edit) must not absorb
             # this one: both would become one malformed line.
             separator = "" if size == 0 or os.pread(fd, 1, size - 1) == b"\n" else "\n"
-            data = memoryview((separator + event.model_dump_json() + "\n").encode("utf-8"))
+            data = memoryview((separator + _record_json(record) + "\n").encode("utf-8"))
             try:
                 while data:  # O_APPEND: every write lands at the end of the file
                     data = data[os.write(fd, data):]
@@ -893,12 +966,12 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
                 # not flushed would be an event the caller retries and so records twice.
                 _restore_length(fd, size, exc)
                 raise
-            return event
+            return record
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
-    def _set_aside_torn_tail(self, fd: int, offset: int, fragment: bytes) -> None:
+    def _set_aside_torn_tail(self, fd: int, offset: int, fragment: bytes, stacklevel: int = 3) -> None:
         """Remove an incomplete record from the end of the file open (and exclusively locked) at ``fd``.
 
         ``fragment`` is everything after the last newline, starting at ``offset``. It is first copied
@@ -935,7 +1008,7 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
             f"removed {len(fragment)} bytes of an incomplete record at byte {offset} of "
             f"{self.ledger_path}; they are kept in {sidecar}",
             UserWarning,
-            stacklevel=3,
+            stacklevel=stacklevel,
         )
 
     def head(self) -> Optional[AuditEvent]:
@@ -1040,6 +1113,8 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         now_ts: str,
     ) -> ChainVerificationReport:
         """verify_chain through the Rust ChainVerifier; same report shape and warning contract."""
+        from .models import ChainVerificationReport
+
         # The extension takes u64 arguments. No chain reaches a position past 2**64 - 1, so a larger
         # cutoff means the same as the largest one, and a larger anchor is one the chain cannot contain:
         # the same answers the Python loop gives, instead of an OverflowError.
@@ -1150,6 +1225,8 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
                 raise TypeError("legacy_timestamps_before must be an int >= 1 or None")
             if legacy_timestamps_before < 1:
                 raise ValueError("legacy_timestamps_before must be >= 1")
+        from .models import ChainVerificationReport
+
         now_ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
         anchored = anchor is not None
 

@@ -62,11 +62,25 @@ one file and checks the result with `argus-verify` in strict mode.
 
 ## Cost per call
 
-Each hook is a separate Python process. On the development host, one `argus-hook` run took about 340 ms, almost
-all of it importing `argus_ledger` (pydantic model setup). The settings below run the pre hook synchronously, so
-the authorization record is written before the tool starts. The two post hooks run with `"async": true`, so they
-never hold up the turn. If 340 ms per tool call is too much and you do not need `--fail-closed`, make the pre
-hook async as well; `gateway_ref` still pairs the events.
+Each hook is a separate Python process, so what it costs is mostly what it imports. From `0.1.0a16` the hook
+and the append path it uses import the standard library only: no pydantic, no `cryptography`.
+
+Measured on the development host (CPython 3.12, installed with `uv pip install --compile-bytecode`, median of
+31 runs of one `PreToolUse` event, including process start, the file lock and the fsync):
+
+| | `0.1.0a15` | `0.1.0a16` |
+| --- | --- | --- |
+| `argus-hook`, start to exit | 96 ms | 28 ms |
+| of which the interpreter starting with nothing imported | 9 ms | 8 ms |
+
+Earlier versions of this page said about 340 ms. That figure was taken in a shell with
+`PYTHONDONTWRITEBYTECODE=1`, where Python recompiles every module on every run; it overstated the cost by
+about 3.5 times. If you see hundreds of milliseconds per call, check that variable and that the install
+directory is writable or was installed with compiled bytecode.
+
+The settings below run the pre hook synchronously, so the authorization record is written before the tool
+starts. The two post hooks run with `"async": true`, so they never hold up the turn. If you do not need
+`--fail-closed` you can make the pre hook async as well; `gateway_ref` still pairs the events.
 
 ---
 
@@ -157,8 +171,33 @@ see a `tool_authorization` / `tool_execution` pair for each call with the same `
 Outside Claude Code:
 
 ```bash
-argus-verify ~/.local/state/argus/claude-code.jsonl     # Rust verifier, strict by default
+argus-verify-py                                          # Python, installed with argus-hook; default ledger
+argus-verify ~/.local/state/argus/claude-code.jsonl     # Rust binary (cargo install argus-ledger), same verdict
 ```
+
+`argus-verify-py` ships in the same package as the hook (from `0.1.0a16`), so nothing else has to be built or
+downloaded. It exits 0 for a valid chain, 1 for an integrity violation and 2 for a usage or file error, as the
+Rust binary does, and takes the same `--anchor <SEQ>:<HASH>`, `--anchor-file <PATH>`,
+`--legacy-timestamps-before <SEQ>` and `--json`. It does not check signatures; the hook writes none.
+
+On success it prints the head of the chain:
+
+```text
+OK: 8 events, chain valid (verifier: native)
+head: 8:5f0c...e1a2
+anchors: none given; this shows internal consistency only
+```
+
+The `head:` value is an anchor. Copy it somewhere the account running Claude Code cannot change, and pass it
+back later:
+
+```bash
+argus-verify-py --anchor 8:5f0c...e1a2
+```
+
+A chain that was rewritten, rolled back or cut off below that point then fails with exit 1. Without an anchor,
+a chain rebuilt from scratch by whoever can write the file passes: the hashes only prove the file agrees with
+itself.
 
 What one real session on the development host recorded (Claude Code 2.1.337; the Bash command was
 `echo ... && ls /nonexistent-dir`, which fails):

@@ -26,10 +26,13 @@ import hashlib
 import hmac
 import operator
 import re
-from typing import Any, Dict, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Tuple
 
 from .canonical import canonical_json_bytes
-from .models import CURRENT_HASH_VERSION, AuditEvent
+from .constants import CURRENT_HASH_VERSION
+
+if TYPE_CHECKING:  # annotations only: importing the models imports pydantic
+    from .models import AuditEvent
 
 _EVENT_HASH_DOMAIN = b"argus.event.v2\x00"
 _PAYLOAD_HASH_DOMAIN = b"argus.payload.v2\x00"

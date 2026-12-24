@@ -110,6 +110,13 @@ jobs:
           "$RUNNER_TEMP/smoke/bin/argus-hook" --help > /dev/null
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | "$RUNNER_TEMP/smoke/bin/argus-mcp" --ledger "$RUNNER_TEMP/none.jsonl" | grep -q argus_tail
           "$RUNNER_TEMP/smoke/bin/argus-export" --help | grep -q ocsf
+          # argus-verify-py: exit 2 for a ledger that is not there, and it must not create one.
+          rc=0; "$RUNNER_TEMP/smoke/bin/argus-verify-py" "$RUNNER_TEMP/none.jsonl" 2> /dev/null || rc=$?
+          test "$rc" = 2 && test ! -e "$RUNNER_TEMP/none.jsonl"
+          # The hook records an event and the verifier accepts the chain, from the installed wheel.
+          printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"},"tool_use_id":"t1","session_id":"s1"}' \
+            | "$RUNNER_TEMP/smoke/bin/argus-hook" --ledger "$RUNNER_TEMP/smoke.jsonl" --key-file "$RUNNER_TEMP/smoke.key"
+          "$RUNNER_TEMP/smoke/bin/argus-verify-py" "$RUNNER_TEMP/smoke.jsonl" | grep -q '^head: 1:'
 
       - name: Run pytest
         run: |

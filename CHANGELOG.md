@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`argus-hook` starts in about 28 ms instead of about 96 ms** (CPython 3.12 with compiled bytecode, one
+  `PreToolUse` event, process start to exit; the bare interpreter is 8 to 9 ms of that). The hook runs
+  once per tool call, twice with the post event, so this is paid on every call. Nothing on the append
+  path imports pydantic or `cryptography` any more:
+  - `import argus_ledger` resolves its public names on first use (PEP 562). Every import that worked
+    before still works, including `from argus_ledger import *` and `argus_ledger.ledger` without an
+    explicit submodule import. `AuditEvent`, `ChainAnchor`, `ChainVerificationReport` and the ProofWeave
+    classes load pydantic when first touched.
+  - `AppendOnlyLedger.append` is now a wrapper around one internal writer that returns the stored record
+    as a dict; `argus-hook` calls that writer directly. There is still one writer and one tail gate.
+  - The stored line is produced by the standard library and is byte-identical to what
+    `AuditEvent.model_dump_json()` wrote; the tail gate accepts exactly the lines the reader accepts.
+    `tests/test_fast_append.py` holds both, and holds the hook to working with pydantic unimportable.
+- `docs/claude-code.md` gave about 340 ms per hook call. That was measured in a shell with
+  `PYTHONDONTWRITEBYTECODE=1`, where every module is recompiled on every run, and overstated the cost
+  of `0.1.0a15` by about 3.5 times. The page now gives both versions measured the same way.
+
+### Added
+- **`argus-verify-py`: the chain verifier as a console script of the Python package**, so a ledger can be
+  checked wherever `argus-hook` is installed, with no Rust toolchain. Exit codes are those of the Rust
+  `argus-verify` binary (0 valid, 1 integrity violation, 2 usage or file error), and
+  `--anchor <SEQ>:<HASH>` (repeatable), `--anchor-file <PATH>`, `--legacy-timestamps-before <SEQ>` and
+  `--json` mean what they mean there. On success it prints the head as `SEQ:HASH`, the value to keep
+  as the next anchor. It never creates or writes anything, refuses an empty anchor set, and does not
+  check signatures. The name differs from the Rust binary so that a PATH or image holding both keeps
+  both. Also `python -m argus_ledger.verify_cli`.
+- `argus_ledger.constants` holds `GENESIS_PREV_HASH` and `CURRENT_HASH_VERSION`; `argus_ledger.models`
+  and the package still export both.
+
 ## [0.1.0-alpha.15] - 2026-12-07
 
 ### Added

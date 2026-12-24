@@ -16,6 +16,10 @@ The argument digest is HMAC-SHA256 under a key kept in ``ARGUS_HOOK_KEY_FILE`` (
 output. Every hook process uses the same key, so the pre and post records of one call have the same digest
 and two calls with the same arguments can be matched by whoever holds the key.
 
+Start-up cost: one process runs per hook event, so this module and everything it imports stay on the
+standard library. Records are written through ``AppendOnlyLedger._append_record``, the same writer
+``append`` wraps, which returns the stored record without building the pydantic model.
+
 Failure policy: the hook never slows a session on purpose and, by default, never blocks one. If the
 ledger cannot be written, it prints one line on stderr and exits 0. With ``--fail-closed`` a
 ``PreToolUse`` that cannot be recorded exits 2, which makes Claude Code refuse the tool call; post events
@@ -215,11 +219,11 @@ def minimal_payload(event: Dict[str, Any], refused: BaseException) -> Dict[str, 
 def record(event: Dict[str, Any], ledger: AppendOnlyLedger, key: bytes) -> Any:
     event_type = EVENTS[event["hook_event_name"]]
     try:
-        return ledger.append(event_type=event_type, actor=ACTOR, payload=build_payload(event, key))
+        return ledger._append_record(event_type, ACTOR, build_payload(event, key))
     except (OSError, PermissionError):
         raise   # the ledger itself cannot be written: a smaller record would fail the same way
     except Exception as refused:
-        return ledger.append(event_type=event_type, actor=ACTOR, payload=minimal_payload(event, refused))
+        return ledger._append_record(event_type, ACTOR, minimal_payload(event, refused))
 
 
 def main(argv: Optional[Sequence[str]] = None, *, stdin: Optional[TextIO] = None,
@@ -244,10 +248,10 @@ def main(argv: Optional[Sequence[str]] = None, *, stdin: Optional[TextIO] = None
             if not isinstance(event, dict):
                 raise ValueError("hook input is not a JSON object")
         except ValueError as refused:
-            AppendOnlyLedger(ledger_path).append(
-                event_type="hook_input_refused", actor=ACTOR,
-                payload={"reason": ascii_text(type(refused).__name__, 64), "bytes": _int(len(raw)),
-                         "harness": HARNESS_NAME})
+            AppendOnlyLedger(ledger_path)._append_record(
+                "hook_input_refused", ACTOR,
+                {"reason": ascii_text(type(refused).__name__, 64), "bytes": _int(len(raw)),
+                 "harness": HARNESS_NAME})
             return 0
         hook_event = event.get("hook_event_name")
         if hook_event not in EVENTS:
