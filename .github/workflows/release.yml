@@ -50,6 +50,27 @@ jobs:
           command: sdist
           args: --out ../../native-dist
 
+      # maturin 1.17 packed its own unfinished archive into the sdist and still exited 0.
+      - name: Check the extension sdist
+        if: matrix.sdist
+        shell: bash
+        run: |
+          python - <<'EOF'
+          import glob
+          import sys
+          import tarfile
+
+          (path,) = glob.glob("native-dist/*.tar.gz")
+          with tarfile.open(path) as archive:
+              names = archive.getnames()
+          stray = [n for n in names if "/native-dist/" in n or "/target/" in n]
+          if stray:
+              sys.exit(f"{path}: packs build output: {stray[:5]}")
+          if not any(n.endswith("/bindings/python/Cargo.lock") for n in names):
+              sys.exit(f"{path}: no bindings/python/Cargo.lock")
+          print(f"{path}: {len(names)} members")
+          EOF
+
       # abi3-py311: one wheel per platform covers every CPython >= 3.11.
       - name: Build the extension wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
