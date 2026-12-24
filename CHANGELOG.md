@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     before still works, including `from argus_ledger import *` and `argus_ledger.ledger` without an
     explicit submodule import. `AuditEvent`, `ChainAnchor`, `ChainVerificationReport` and the ProofWeave
     classes load pydantic when first touched.
+  - Two things differ until a model is first used in the process (an append through
+    `AppendOnlyLedger.append`, a verify, or any read of a model name): `from argus_ledger.ledger import *`
+    leaves out the three model names, and `typing.get_type_hints` on a function annotated with one
+    raises `NameError`. Both work from the first use on, and `import argus_ledger.models` up front
+    restores the old behaviour. `from argus_ledger.ledger import AuditEvent` (and the same from
+    `hasher` and `protocols`) works at any time.
+  - A tail record with `sequence` 0 is still refused, now with the text `sequence must be at least 1`
+    and a `ValueError` cause where it carried pydantic's text and a `ValidationError`.
   - `AppendOnlyLedger.append` is now a wrapper around one internal writer that returns the stored record
     as a dict; `argus-hook` calls that writer directly. There is still one writer and one tail gate.
   - The stored line is produced by the standard library and is byte-identical to what
@@ -28,12 +36,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **`argus-verify-py`: the chain verifier as a console script of the Python package**, so a ledger can be
   checked wherever `argus-hook` is installed, with no Rust toolchain. Exit codes are those of the Rust
-  `argus-verify` binary (0 valid, 1 integrity violation, 2 usage or file error), and
-  `--anchor <SEQ>:<HASH>` (repeatable), `--anchor-file <PATH>`, `--legacy-timestamps-before <SEQ>` and
-  `--json` mean what they mean there. On success it prints the head as `SEQ:HASH`, the value to keep
-  as the next anchor. It never creates or writes anything, refuses an empty anchor set, and does not
-  check signatures. The name differs from the Rust binary so that a PATH or image holding both keeps
-  both. Also `python -m argus_ledger.verify_cli`.
+  `argus-verify` binary (0 valid, 1 integrity violation, 2 usage or file error, including FIPS required
+  and absent), and `--anchor <SEQ>:<HASH>` (repeatable), `--anchor-file <PATH>` and
+  `--legacy-timestamps-before <SEQ>` mean what they mean there. `--json` prints the Python package's
+  report with `ledger`, `anchors_checked`, `head_sequence` and `warnings` added; its keys are not the
+  Rust binary's. The ledger is the argument, else `--ledger`, else `ARGUS_LEDGER_PATH`, else
+  `ARGUS_AUDIT_PATH`, else the hook's default; naming it twice or as an empty string is a usage error,
+  and the verdict names the file that was checked. On success it prints the head as `SEQ:HASH`, the
+  value to keep as the next anchor. It never creates or writes anything and leaves the ledger's mode
+  alone, refuses an empty anchor set, and does not check signatures. The name differs from the Rust
+  binary so that a PATH or image holding both keeps both. Also `python -m argus_ledger.verify_cli`.
+- `AppendOnlyLedger(..., tighten_mode=False)` opens a ledger without making the file owner-only, for
+  a reader that must change nothing about it. `argus-verify-py` and `argus-mcp` use it; a writer
+  still tightens the mode.
 - `argus_ledger.constants` holds `GENESIS_PREV_HASH` and `CURRENT_HASH_VERSION`; `argus_ledger.models`
   and the package still export both.
 

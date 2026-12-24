@@ -232,8 +232,10 @@ def main(argv: Optional[Sequence[str]] = None, *, stdin: Optional[TextIO] = None
     stdin = stdin if stdin is not None else sys.stdin
     stderr = stderr if stderr is not None else sys.stderr
     parser = argparse.ArgumentParser(prog="argus-hook", description="Record Claude Code tool calls in Argus.")
-    parser.add_argument("--ledger", help="ledger file (default: $ARGUS_LEDGER_PATH, then %s)" % default_ledger_path())
-    parser.add_argument("--key-file", help="digest key file (default: $ARGUS_HOOK_KEY_FILE, then %s)" % default_key_path())
+    parser.add_argument("--ledger", help="ledger file (default: $ARGUS_LEDGER_PATH, then %s)"
+                                         % default_ledger_path().replace("%", "%%"))
+    parser.add_argument("--key-file", help="digest key file (default: $ARGUS_HOOK_KEY_FILE, then %s)"
+                                           % default_key_path().replace("%", "%%"))
     parser.add_argument("--fail-closed", action="store_true",
                         help="exit 2 (block the tool call) when a PreToolUse event cannot be recorded")
     args = parser.parse_args(list(argv) if argv is not None else None)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
+from . import _lazy
 from .constants import CURRENT_HASH_VERSION, GENESIS_PREV_HASH  # noqa: F401  (re-exported)
 
 
@@ -82,3 +83,6 @@ class ChainVerificationReport(BaseModel):
             "(the Rust ChainVerifier through the argus_ledger_native extension)."
         ),
     )
+
+
+_lazy.publish(globals())

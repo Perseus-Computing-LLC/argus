@@ -17,7 +17,7 @@ import stat
 import uuid
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple, Union
-from . import _native
+from . import _lazy, _native
 from . import fips as _fips
 from .hasher import (
     ECDSA_P384_SCHEME,
@@ -50,18 +50,19 @@ from .timestamps import timestamp_nanos
 if TYPE_CHECKING:
     from .models import AuditEvent, ChainAnchor, ChainVerificationReport
 
-#: The three record models, resolved on first use. ``argus_ledger.models`` imports pydantic, which
-#: takes several hundred milliseconds; ``_append_record`` (the path ``argus-hook`` runs once per tool
-#: call) never touches them, so a process that only appends never pays for that import.
-_MODEL_NAMES = ("AuditEvent", "ChainAnchor", "ChainVerificationReport")
+#: The three record models, resolved on first use. ``argus_ledger.models`` imports pydantic, most of
+#: what importing this package used to cost; ``_append_record`` (the path ``argus-hook`` runs once per
+#: tool call) never touches them, so a process that only appends never pays for that import.
+__getattr__ = _lazy.models(globals(), "AuditEvent", "ChainAnchor", "ChainVerificationReport")
 
 
-def __getattr__(name: str) -> Any:
-    if name in _MODEL_NAMES:
-        from . import models
+def _model(name: str) -> Any:
+    """A record model as this module holds it: the class, or what a test patched over the name here."""
+    try:
+        return globals()[name]
+    except KeyError:
+        return __getattr__(name)
 
-        return getattr(models, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _TAIL_BLOCK = 1 << 16
 _U64_MAX = 2**64 - 1
@@ -514,7 +515,7 @@ def _parse_record_fields(record: Union[str, bytes]) -> Dict[str, Any]:
 def _parse_record(record: Union[str, bytes]) -> AuditEvent:
     """``_parse_record_fields`` as an ``AuditEvent``. The model adds one rule to the member checks
     above: ``sequence`` is at least 1."""
-    from .models import AuditEvent
+    AuditEvent = _model("AuditEvent")
 
     return AuditEvent.model_validate(_parse_record_fields(record))
 
@@ -593,6 +594,7 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         verify_key: Optional[bytes] = None,
         require_fips: Optional[bool] = None,
         signature_scheme: Optional[str] = None,
+        tighten_mode: bool = True,
     ) -> None:
         """``signing_key``: when set, every event is signed, with HMAC-SHA256 under this secret or, with
         ``use_ed25519=True``, with Ed25519 under this 32-byte private seed; verification then fails for an
@@ -617,7 +619,8 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         the file and its missing directories are created owner-only (0600 and 0700) by the first ``append()``, so
         a process that only reads or verifies never brings a ledger into existence. An existing file that
         group or others can access is made owner-only when the ledger is opened (best effort) and before
-        each append (or the append is refused).
+        each append (or the append is refused). ``tighten_mode=False`` leaves the mode alone at opening,
+        for a reader that must change nothing about the file (``argus-verify-py``, ``argus-mcp``).
 
         ``require_fips=True`` (or ``ARGUS_REQUIRE_FIPS=1`` when the argument is left at ``None``) refuses
         to open, with :class:`argus_ledger.fips.FipsRequiredError`, unless ``hashlib``'s OpenSSL
@@ -717,10 +720,12 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         # append() insists. Only a regular file at the path itself is changed: the descriptor is
         # opened without following a symlink, so opening a ledger never changes the mode of a file
         # a link points to, wherever that is.
-        try:
-            fd = os.open(self.ledger_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        except OSError:
-            fd = None
+        fd = None
+        if tighten_mode:
+            try:
+                fd = os.open(self.ledger_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            except OSError:
+                pass
         if fd is not None:
             try:
                 st = os.fstat(fd)
@@ -825,10 +830,9 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         payload: Dict[str, Any],
         event_id: Optional[str] = None,
     ) -> AuditEvent:
-        record = self._append_record(event_type, actor, payload, event_id, _warn_stacklevel=4)
-        from .models import AuditEvent
+        AuditEvent = _model("AuditEvent")   # before the write: a failed import must not leave a record
 
-        return AuditEvent(**record)
+        return AuditEvent(**self._append_record(event_type, actor, payload, event_id, _warn_stacklevel=4))
 
     def _append_record(
         self,
@@ -1113,7 +1117,7 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
         now_ts: str,
     ) -> ChainVerificationReport:
         """verify_chain through the Rust ChainVerifier; same report shape and warning contract."""
-        from .models import ChainVerificationReport
+        ChainVerificationReport = _model("ChainVerificationReport")
 
         # The extension takes u64 arguments. No chain reaches a position past 2**64 - 1, so a larger
         # cutoff means the same as the largest one, and a larger anchor is one the chain cannot contain:
@@ -1225,7 +1229,7 @@ class AppendOnlyLedger(AuditLedgerWriter, AuditLedgerReader, AuditVerifier):
                 raise TypeError("legacy_timestamps_before must be an int >= 1 or None")
             if legacy_timestamps_before < 1:
                 raise ValueError("legacy_timestamps_before must be >= 1")
-        from .models import ChainVerificationReport
+        ChainVerificationReport = _model("ChainVerificationReport")
 
         now_ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
         anchored = anchor is not None

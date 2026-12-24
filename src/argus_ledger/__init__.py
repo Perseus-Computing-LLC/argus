@@ -2,7 +2,7 @@
 
 Every public name is resolved on first use (PEP 562). ``import argus_ledger`` therefore costs a few
 milliseconds, and a process that only appends (``argus-hook`` starts one per tool call) never imports
-pydantic, which the record models and ProofWeave need and which takes several hundred milliseconds.
+pydantic, which the record models and ProofWeave need and which is most of what the import used to cost.
 ``from argus_ledger import AppendOnlyLedger`` and every other import that worked before still works.
 """
 
@@ -63,7 +63,8 @@ _EXPORTS = {
 #: Submodules that ``import argus_ledger`` used to load as a side effect; ``argus_ledger.ledger``
 #: and the like still resolve without an explicit submodule import.
 _SUBMODULES = frozenset(
-    ("canonical", "constants", "fips", "hasher", "ledger", "models", "protocols", "proofweave", "timestamps")
+    ("_native", "canonical", "constants", "fips", "hasher", "ledger", "models", "protocols", "proofweave",
+     "timestamps")
 )
 
 if TYPE_CHECKING:  # what a type checker and an IDE see; nothing here runs
@@ -122,9 +123,9 @@ if TYPE_CHECKING:  # what a type checker and an IDE see; nothing here runs
 def __getattr__(name: str) -> Any:
     module = _EXPORTS.get(name)
     if module is not None:
-        value = getattr(import_module(f"{__name__}.{module}"), name)
-        globals()[name] = value   # later lookups skip this function
-        return value
+        # Not kept in globals(): a name first read while a test has the submodule's attribute patched
+        # would then stay the mock for the rest of the process.
+        return getattr(import_module(f"{__name__}.{module}"), name)
     if name in _SUBMODULES:
         return import_module(f"{__name__}.{name}")
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
