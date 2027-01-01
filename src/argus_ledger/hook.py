@@ -122,12 +122,12 @@ def args_digest(key: bytes, args: Any) -> Optional[str]:
     return hmac.new(key, canonical.encode("ascii"), hashlib.sha256).hexdigest()[:16]
 
 
-def session_ref(session_id: Any) -> Optional[str]:
-    """Domain-separated SHA-256 prefix of the session id (same rule as the Hermes plugin)."""
+def session_ref(key: bytes, session_id: Any) -> Optional[str]:
+    """Keyed domain-separated HMAC-SHA256 prefix of the session id (16 hex chars)."""
     text = str(session_id or "").strip()
     if not text:
         return None
-    return hashlib.sha256(f"argus:session:{text}".encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return _keyed(key, "session", text, 16)
 
 
 def safe_arg_keys(args: Any) -> List[str]:
@@ -181,7 +181,7 @@ def build_payload(event: Dict[str, Any], key: bytes) -> Dict[str, Any]:
     call_id = event.get("tool_use_id")
     if isinstance(call_id, str) and call_id:
         payload["gateway_ref"] = "gw_" + _keyed(key, "call", call_id, 32)
-    ref = session_ref(event.get("session_id"))
+    ref = session_ref(key, event.get("session_id"))
     if ref:
         payload["session_ref"] = ref
     if name == "PreToolUse":

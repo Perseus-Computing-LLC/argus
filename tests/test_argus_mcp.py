@@ -73,7 +73,20 @@ def test_verify_reports_tampering_with_first_broken_sequence(tmp_path):
     _, body = _call(ArgusMCPServer(str(path)), "argus_verify")
     assert body["valid"] is False
     assert body["first_broken_sequence"] == 4
+    assert body["head_hash"] is None
     assert body["error_detail"]
+
+
+def test_verify_rejects_malformed_anchor_hash(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    led = _ledger(path)
+    server = ArgusMCPServer(str(path))
+    upper = led.get_event(1).event_hash.upper()
+    result, body = _call(server, "argus_verify", {"anchor_sequence": 1, "anchor_hash": upper})
+    assert result["isError"] is True
+    assert "64 lower-case hex digits" in body["error"]
+    result2, _ = _call(server, "argus_verify", {"anchor_sequence": 1, "anchor_hash": "abcd"})
+    assert result2["isError"] is True
 
 
 def test_verify_accepts_legacy_timestamp_cutoff(tmp_path):

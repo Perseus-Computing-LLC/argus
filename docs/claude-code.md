@@ -34,7 +34,7 @@ Every event's actor is `claude_code_hook` and `harness` is `claude-code`.
   output. With the key, two identical calls can be matched. Without it, the digest reveals nothing about the arguments.
 - **`gateway_ref`** is a keyed digest of Claude Code's `tool_use_id`. The pre and post events of one call
   have the same value, so they can be paired even when other calls interleave.
-- **`session_ref`** is a domain-separated SHA-256 prefix of the session id (the same rule the Hermes plugin uses).
+- **`session_ref`** is a keyed HMAC-SHA256 prefix of the session id (16 hex characters, under the same hook key as `args_digest` and `gateway_ref`). Ledgers written before and after `session_ref` became keyed do not join on it.
 - **`model_ref`** is always `unknown`: Claude Code does not pass the model name to tool hooks.
 - **`harness_version`** is `unknown` unless you set `ARGUS_HARNESS_VERSION` (Claude Code does not pass its version to hooks either).
 
