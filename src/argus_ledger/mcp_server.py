@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import traceback
 from collections import deque
@@ -28,6 +29,7 @@ from .ledger import AppendOnlyLedger
 from .models import ChainAnchor
 
 SERVER_NAME = "argus-mcp"
+_ANCHOR_HASH_RE = re.compile(r"[0-9a-f]{64}")
 PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 TAIL_DEFAULT = 20
@@ -154,12 +156,19 @@ class ArgusMCPServer:
         digest = args.get("anchor_hash")
         if (seq is None) != (digest is None):
             raise ToolRefused("anchor_sequence and anchor_hash go together")
-        if digest is not None and not isinstance(digest, str):
-            raise ToolRefused("anchor_hash must be a string")
+        if digest is not None:
+            if not isinstance(digest, str):
+                raise ToolRefused("anchor_hash must be a string")
+            if not _ANCHOR_HASH_RE.fullmatch(digest):
+                raise ToolRefused("anchor_hash must be 64 lower-case hex digits")
         cutoff = _positive_int(args, "legacy_timestamps_before")
         anchor = ChainAnchor(sequence=seq, event_hash=digest) if seq is not None else None
         report = self._ledger().verify_chain(anchor=anchor, legacy_timestamps_before=cutoff)
         body = report.model_dump(mode="json")
+        if not body.get("valid"):
+            # Do not report a partial prefix hash as head_hash on a broken chain: callers
+            # formatting "<total_events>:<head_hash>" would otherwise produce an invalid anchor.
+            body["head_hash"] = None
         body["ledger"] = self.ledger_path
         return body
 

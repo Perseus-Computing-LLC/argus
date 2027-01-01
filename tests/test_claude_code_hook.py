@@ -95,6 +95,8 @@ def test_pre_event_records_tool_authorization(env):
     assert len(p["args_digest"]) == 16 and int(p["args_digest"], 16) >= 0
     assert p["gateway_ref"].startswith("gw_")
     assert len(p["session_ref"]) == 16
+    import hashlib
+    assert p["session_ref"] != hashlib.sha256(b"argus:session:abc123").hexdigest()[:16]
     assert p["harness"] == "claude-code"
     assert p["harness_version"] == "unknown"
     assert p["hook_event"] == "PreToolUse"
